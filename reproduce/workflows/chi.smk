@@ -1,9 +1,8 @@
-# Supplementary Figure 1: null calibration of L1.
+# Supplementary Figure 2: null calibration of L_0 (program L1) and L_U (L5).
 #
 # The tested individual (HG00260) is absent: the mixture is 50% victim
 # (HG00110) and 50% population contamination, 10x, error 0.0002, EUR
-# frequencies. Design unchanged from the published run; only SNP selection
-# differs. 2 log L1 should follow a 50:50 mixture of chi2_0 and chi2_1.
+# frequencies.
 
 include: "common.smk"
 

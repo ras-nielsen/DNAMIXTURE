@@ -21,7 +21,7 @@ python3 analysis/make_tasks.py results > tasks.txt          # 232,842 DNAMIXTURE
 analysis/run_tasks.sh tasks.txt 1 $(wc -l < tasks.txt)     # or split into line ranges across a cluster
 ```
 
-Each line of `tasks.txt` is an output file followed by its DNAMIXTURE arguments. Outputs: `results_fixed/` ($L_0$, $L_S$ at θ = 0; populations set at θ > 0; $L_P$, $L_{C_k}$), `results/l5/` and `results/l5_populations/` ($L_U$), `results/l2t_fixed/` ($L_S$ at θ > 0).
+Each line of `tasks.txt` is an output file followed by its DNAMIXTURE arguments. Outputs: `results_fixed/` (L<sub>0</sub>, L<sub>S</sub> at θ = 0; populations set at θ > 0; L<sub>P</sub>, L<sub>C<sub>k</sub></sub>), `results/l5/` and `results/l5_populations/` (L<sub>U</sub>), `results/l2t_fixed/` (L<sub>S</sub> at θ > 0).
 
 ## 3. Table
 
@@ -29,7 +29,7 @@ Each line of `tasks.txt` is an output file followed by its DNAMIXTURE arguments.
 python3 tables/build_table.py . results_fixed results/l2t_fixed tables   # -> tables/procedures_v7.tsv
 ```
 
-One row per tested individual and mixture; columns `L0_t`, `LS_t`, `LU_t` (profiled over the model for $U$), `LUg_t` ($L_U$ with the sibling requirement), for θ = t.
+One row per tested individual and mixture; columns `L0_t`, `LS_t`, `LU_t` (profiled over the model for U), `LUg_t` (L<sub>U</sub> with the sibling requirement), for θ = t.
 
 ## 4. Figures
 

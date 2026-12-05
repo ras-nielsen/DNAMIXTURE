@@ -1,15 +1,12 @@
-# Figure 8 and Supplementary Figures 4-5: depth and marker number.
+# Figure 6 and Supplementary Figures 5-7: depth and marker number.
 #
 # Mixtures of HG00100 (0-90%), HG00110 fixed at 10% and population
 # contamination, over seven mean depths, 10 replicates, error 0.0002, EUR
-# frequencies. Both HG00100 and HG00260 are tested. Design unchanged.
+# frequencies. Both HG00100 and HG00260 are tested.
 #
-# Marker number used to be set by simulating reads at only N sites. That is
-# incompatible with the new scheme, which selects one marker per window from
-# whatever is covered. Here reads are simulated once per (depth, mixture,
-# replicate); selection runs once; and scripts/thin_markers.py then takes a
-# seeded random subset of the selected markers for each point on the
-# marker-number axis. One pileup now serves all five marker numbers.
+# Reads are simulated once per (depth, mixture, replicate); selection runs once;
+# scripts/thin_markers.py then takes a seeded random subset of the selected
+# markers for each marker number. One pileup serves all five marker numbers.
 
 include: "common.smk"
 
@@ -63,7 +60,7 @@ rule generate_pileup:
         k = lambda wc: wc.triple.split("_")[0],
         v = lambda wc: wc.triple.split("_")[1],
         c = lambda wc: wc.triple.split("_")[2],
-    # same 8.0 GB peak as chi, and the deeper coverages ran over the old 8 GB
+    # same 8.0 GB peak as chi; the deeper coverages need more than 8 GB
     resources:
         mem_mb = 24000
     shell:

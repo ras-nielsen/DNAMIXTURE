@@ -1,4 +1,4 @@
-# Figures 3 and 4, and Supplementary Figure 2: relatives of the true contributor.
+# Figure 3 and Supplementary Figures 3 and 9: relatives of the true contributor.
 #
 # A six-generation pedigree is simulated with ped-sim from GBR founders, giving
 # 34 candidates from the true contributor out to second cousins twice removed,
@@ -6,9 +6,6 @@
 # pedigree so that it shares no founders with the family. One mixture (25%
 # family1_g4-b3-i1, 50% victim, 25% population contamination, 10x, error
 # 0.0002) is analysed with every candidate as the tested suspect.
-#
-# Fig 3 is L1 and Lambda per relationship; Fig 4 (and SI 2) compare L1-L4.
-# Design unchanged from the published run; only SNP selection differs.
 #
 # ped-sim is not on PATH by default: pass --config ped_sim=/path/to/ped-sim
 # (a checkout containing the ped-sim binary and interfere/nu_p_campbell.tsv).
@@ -26,8 +23,7 @@ PEDSIM_SEED = 42
 FAM_VICTIM = "victims1_g2-b1-i1"
 FAM_KILLER = "family1_g4-b3-i1"
 SEED = 4242
-# L5 is the comparison against an unrelated alternative contributor that
-# Reviewer 1 asked for; it is the k -> infinity limit of the L4 series
+# L5: unrelated alternative contributor, the k -> infinity limit of L4
 TESTS = ["L1", "L2", "L3", "L5"]
 COUSIN_K = [1, 2, 3]
 

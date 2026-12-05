@@ -1,10 +1,9 @@
-# Figure 7: robustness to sequencing error.
+# Figure 5 and Supplementary Figure 4: robustness to sequencing error.
 #
 # 25% HG00100, 50% HG00110, 25% population contamination at 10x. The true
 # per-base error rate is varied while the reported quality stays Q37, so the
 # experiment measures robustness to a mis-stated quality score. Both the true
-# contributor and a non-contributor (HG00260) are tested. Design unchanged;
-# only SNP selection differs.
+# contributor and a non-contributor (HG00260) are tested.
 
 include: "common.smk"
 

@@ -1,23 +1,19 @@
-# Figures 2 and 5: contamination model mis-specification.
+# Figure 2 and Supplementary Figure 1: model for the unknown contributor.
 #
-# Design unchanged from the published run (paper_scripts/contam_models.smk in
-# the pinned clone): suspect HG00100 at 0-50% of the mixture, victim HG00110
+# Suspect HG00100 at 0-50% of the mixture, victim HG00110
 # and the unknown component each taking half of the remainder, 10x, 10
 # replicates, per-base error 0.0002, EUR frequencies. The unknown component is
 # either the general population or one individual (HG00260). Each dataset is
 # analysed under both contamination models.
 #
-# What changed: SNP selection. Reads are simulated at the shortlist panel and
-# DNAMIXTURE applies the scheme (MAF > 5%, covered, genotyped, closest to 0.5
-# per 100 kb window). The old random 50,000-site draw is gone.
+# Reads are simulated at the shortlist panel and DNAMIXTURE selects the markers
+# (MAF > 5%, covered, genotyped, closest to 0.5 per 100 kb window).
 
 include: "common.smk"
 
 CONTAM_TYPES = ["individual", "population"]
 MODEL_TYPES  = ["individual", "population"]
-# L5 is the unrelated alternative; it is included here to measure its behaviour
-# under mis-specification of the unknown component, which is what this workflow
-# varies. The seeds are unchanged, so the L1-L3 columns reproduce the earlier run.
+# L5: unrelated alternative contributor
 TESTS        = ["L1", "L2", "L3", "L5"]
 CONTRIBUTIONS = [0, 1, 5, 10, 20, 30, 40, 50]
 
@@ -33,7 +29,7 @@ wildcard_constraints:
 
 
 def pileup_seed(wc):
-    # same seeds as the published run, so the mixtures are the same draws
+    # fixed seed per dataset
     base = 1_000_000 if wc.c_type == "individual" else 2_000_000
     return base + int(wc.rep) * 1000 + int(wc.k)
 
@@ -111,7 +107,7 @@ rule likelihood:
     resources:
         mem_mb = 2000
     run:
-        # L1 under the population model carries the lambda block (as published);
+        # L1 under the population model carries the lambda block;
         # the other runs are single tests
         extra = "" if (wildcards.test == "L1" and wildcards.model == "population") else "--no-lambda"
         shell(dnamixture_run(input.json, output[0], lr=wildcards.test,

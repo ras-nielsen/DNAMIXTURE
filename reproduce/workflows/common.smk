@@ -28,7 +28,7 @@ MIN_MAF     = float(config.get("min_maf", 0.05))
 WINDOW      = int(config.get("window", 100_000))
 MAF_FIELD   = config.get("maf_field", "EUR_AF")
 
-# Simulation settings shared by most figures (unchanged from the published runs)
+# Simulation settings shared by most figures
 COVERAGE    = int(config.get("coverage", 10))
 ERROR_RATE  = float(config.get("error_rate", 0.0002))
 REPS        = list(range(1, int(config.get("reps", 10)) + 1))

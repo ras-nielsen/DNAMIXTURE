@@ -1,12 +1,11 @@
-# Figure 6 and Supplementary Figure 3: ancestry mismatch between the suspect
+# Figure 4 and Supplementary Figure 10: ancestry mismatch between the suspect
 # and the allele-frequency panel.
 #
 # One mixture: 25% NA18561 (CHB), 50% HG00110 (GBR), 25% population
 # contamination, 10x, error 0.0002, simulated with EUR frequencies. Forty-two
 # candidates from 14 populations are each tested against five frequency panels
-# (global and the four superpopulations). Design unchanged; only SNP selection
-# differs. Selection uses the same frequency field as the analysis, so each
-# panel selects its own markers, as in the published run.
+# (global and the four superpopulations). Selection uses the same frequency
+# field as the analysis, so each panel selects its own markers.
 
 include: "common.smk"
 

@@ -1183,6 +1183,8 @@ double optimize_f2_only(double *f2_hat)
         return -best_fmin;
 }
 
+double nosuspect_loglik_novictim(void);   // defined below; used for the f1 = 0 boundary
+
 // Generic 1D optimizer: optimize f1 with f2 fixed at 0 (no-victim mode)
 double optimize_f1_only(double *f1_hat)
 {
@@ -1201,6 +1203,14 @@ double optimize_f1_only(double *f1_hat)
                         best_fmin = fmin;
                         transform_params_1d(x, f1_hat);
                 }
+        }
+
+        // f1 = 0 boundary (logit transform puts it at -infinity): every contributor
+        // hypothesis reduces to the no-suspect model, as in optimize_f1_f2
+        fmin = -nosuspect_loglik_novictim();
+        if (fmin < best_fmin) {
+                best_fmin = fmin;
+                *f1_hat = 0.0;
         }
 
         return -best_fmin;

@@ -1,6 +1,6 @@
-# Revision figure (Reviewer 2, point 5): ancestry of the unknown component.
+# Supplementary Figure 11: ancestry of the unknown component.
 #
-# The Fig 2/5 population-contamination design, changing only the allele
+# The population-contamination design of contam_models.smk (Figure 2), changing only the allele
 # frequencies the unknown component is drawn from: AFR, EAS, AMR or SAS, with
 # EUR as the matched control. SNP filtering, selection and analysis stay on EUR
 # frequencies throughout, so the EUR arm reproduces the contam_models data
@@ -33,7 +33,7 @@ wildcard_constraints:
 
 def pileup_seed(wc):
     # the population-contamination seeds of contam_models, so the EUR arm is
-    # the same draw as Figs 2/5
+    # the same draw as Figure 2
     return 2_000_000 + int(wc.rep) * 1000 + int(wc.k)
 
 

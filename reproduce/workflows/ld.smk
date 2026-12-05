@@ -1,12 +1,6 @@
-# Figure 9: marker spacing, with and without LD pruning.
+# Figure 7: marker spacing, with and without LD pruning.
 #
-# Design change (agreed with Rasmus). The published run selected the best SNP
-# per window and then kept the first 2,000 windows in chromosome-name order, so
-# for windows up to 100 kb every marker came from the start of chromosome 1,
-# and the pruned and unpruned arms covered different stretches of it. Window
-# size, genomic region and marker density therefore varied together.
-#
-# Here selection runs genome-wide at each window size and the result is thinned
+# Selection runs genome-wide at each window size and the result is thinned
 # to a fixed number of markers chosen at random, so only marker spacing and LD
 # pruning vary along the x-axis.
 #
@@ -23,7 +17,7 @@ WINDOWS = [1, 5, 10, 50, 100, 500, 1000, 5000, 10000,
 VCF_TYPES = ["original", "nold"]       # unpruned pool, LD-pruned pool
 SUSPECTS = [KILLER, RANDOM_GUY]
 N_MARKERS = int(config.get("ld_markers", 2000))
-PRUNE = "50 5 0.2"                      # plink --indep-pairwise, as published
+PRUNE = "50 5 0.2"                      # plink --indep-pairwise
 
 D = f"{OUT}/ld"
 POOL = f"{D}/pool"

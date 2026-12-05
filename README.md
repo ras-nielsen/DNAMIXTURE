@@ -31,19 +31,19 @@ Examples:
 
 | Program | Manuscript |
 |---|---|
-| suspect | $Q$, queried individual |
-| victim | $K$, known contributor |
-| contaminant | $U$, unknown contributor |
-| `-c population` / `-c single_individual` | population / single-individual model for $U$ |
-| f1, f2, 1 − f1 − f2 | fractions of DNA from $Q$ (or the alternative contributor), $K$, $U$ |
-| L1 | $L_0$: $Q$ vs. no alternative contributor |
-| L2 | $L_S$: $Q$ vs. a sibling of $Q$ |
-| L3 | $L_P$: $Q$ vs. a parent of $Q$ |
-| L4 (`-k` k) | $L_{C_k}$: $Q$ vs. a k-th cousin of $Q$ |
-| L5 | $L_U$: $Q$ vs. an individual unrelated to $Q$ |
-| `-t` | $\theta$, Balding–Nichols coancestry coefficient |
+| suspect | Q, queried individual |
+| victim | K, known contributor |
+| contaminant | U, unknown contributor |
+| `-c population` / `-c single_individual` | population / single-individual model for U |
+| f1, f2, 1 − f1 − f2 | fractions of DNA from Q (or the alternative contributor), K, U |
+| L1 | L<sub>0</sub>: Q vs. no alternative contributor |
+| L2 | L<sub>S</sub>: Q vs. a sibling of Q |
+| L3 | L<sub>P</sub>: Q vs. a parent of Q |
+| L4 (`-k` k) | L<sub>C<sub>k</sub></sub>: Q vs. a k-th cousin of Q |
+| L5 | L<sub>U</sub>: Q vs. an individual unrelated to Q |
+| `-t` | θ, Balding–Nichols coancestry coefficient |
 
-Each run evaluates one model for $U$. The manuscript's statistics are profiled over the two models: run with both `-c` values and compute
+Each run evaluates one model for U. The manuscript's statistics are profiled over the two models: run with both `-c` values and compute
 log L_X = max(Model 1 log likelihood) − max(Model 2 log likelihood), each maximum taken over the two runs.
 
 ## Options
@@ -57,8 +57,8 @@ Analysis:
 | `-l, --lr <L1..L5>` | Likelihood ratio to compute | none (lambda only) |
 | `-c, --contaminant <model>` | `population` or `single_individual` | population |
 | `-k, --cousin_k <int>` | Cousin degree for L4 | 1 |
-| `-t, --theta <value>` | θ between $Q$ and the unknown individuals (U, the alternative contributor, non-IBD alleles of relatives), 0 ≤ θ < 1 | 0 |
-| `--no-victim` | No $K$: f2 fixed at 0, victim genotypes ignored | |
+| `-t, --theta <value>` | θ between Q and the unknown individuals (U, the alternative contributor, non-IBD alleles of relatives), 0 ≤ θ < 1 | 0 |
+| `--no-victim` | No K: f2 fixed at 0, victim genotypes ignored | |
 | `-e, --error_adj <value>` | Error adjustment e: p'(x\|nt) = (p(x\|nt) + e)/(1 + 4e) | 0 |
 | `-f1 <value>`, `-f2 <value>` | Starting values for the optimizer | 0.2, 0.5 |
 | `--no-lambda` | Do not compute the lambda score (requires `-l`) | |
@@ -73,8 +73,8 @@ Direct input (instead of `-i`):
 | `--mpileup <file>` | Mixture reads, `samtools mpileup` output | |
 | `--panel <file>` | Allele-frequency panel VCF | |
 | `--af-field <name>` | INFO field with the allele frequency | AF |
-| `--suspect-vcf <file>`, `--suspect <id>` | Genotypes of $Q$ | sole sample |
-| `--victim-vcf <file>`, `--victim <id>` | Genotypes of $K$ | sole sample |
+| `--suspect-vcf <file>`, `--suspect <id>` | Genotypes of Q | sole sample |
+| `--victim-vcf <file>`, `--victim <id>` | Genotypes of K | sole sample |
 | `--window-size <int>` | Window size (bp); one SNP per window | 100000 |
 | `--min-maf <value>` | Panel sites with MAF > value are eligible | 0.05 |
 | `--min-bq <int>`, `--min-mq <int>` | Minimum base and mapping quality | 13, 30 |
@@ -84,7 +84,7 @@ Direct input (instead of `-i`):
 | `--write-json <file>` | Also write the assembled input as JSON | |
 | `--select-only` | With `--write-json`: write the JSON and exit | |
 
-Site selection (direct input): a panel site is eligible if MAF > `--min-maf`, at least one read passes the quality filters, and genotypes of $Q$ (and $K$, unless `--no-victim`) are present. In each window the eligible site with allele frequency closest to 0.5 is used (ties: lowest position); one random eligible site per window is a background SNP. Without htslib, produce the pileup with e.g. `samtools mpileup -B -q 30 -Q 13 -d 8000 stain.bam`.
+Site selection (direct input): a panel site is eligible if MAF > `--min-maf`, at least one read passes the quality filters, and genotypes of Q (and K, unless `--no-victim`) are present. In each window the eligible site with allele frequency closest to 0.5 is used (ties: lowest position); one random eligible site per window is a background SNP. Without htslib, produce the pileup with e.g. `samtools mpileup -B -q 30 -Q 13 -d 8000 stain.bam`.
 
 ## Output
 
@@ -101,14 +101,14 @@ Population match test Z-score: 0.80
 ```
 
 - Log likelihood ratio: natural log; Model 1 log likelihood minus Model 2 log likelihood, each maximized over f1 and f2.
-- Model 1: $Q$, $K$ and $U$. Model 2: the alternative hypothesis (no alternative contributor for L1; otherwise the relative or unrelated individual in place of $Q$).
-- Lambda score (printed unless `--no-lambda`): log L1 and log L2 under both models for $U$; log Lambda = min(log L1) if max(log L2) > log C, else 0.
-- Population match test: Z-score of t = Σ (f_i − g_i)² over the background SNPs (f_i: major-allele frequency, g_i ∈ {0, 0.5, 1}: genotype of $Q$), against 1,000 genotypes simulated under Hardy–Weinberg equilibrium. A warning is printed if |Z| > 2.
+- Model 1: Q, K and U. Model 2: the alternative hypothesis (no alternative contributor for L1; otherwise the relative or unrelated individual in place of Q).
+- Lambda score (printed unless `--no-lambda`): log L1 and log L2 under both models for U; log Lambda = min(log L1) if max(log L2) > log C, else 0.
+- Population match test: Z-score of t = Σ (f_i − g_i)² over the background SNPs (f_i: major-allele frequency, g_i ∈ {0, 0.5, 1}: genotype of Q), against 1,000 genotypes simulated under Hardy–Weinberg equilibrium. A warning is printed if |Z| > 2.
 
 ## Models
 
-- Alternative contributors: sibling P(IBD = 0, 1, 2) = (1/4, 1/2, 1/4); parent IBD = 1; k-th cousin P(IBD = 1) = (1/2)^(2k); unrelated IBD = 0. Each alternative contributor is a single individual (likelihood summed over its genotypes). With `-c single_individual`, $U$ is a further individual, distinct from the alternative contributor.
-- θ: allele probabilities of unknown individuals conditional on the genotype of $Q$: p(v) = (n_v θ + (1 − θ) q_v) / (1 + (n − 1) θ), with n_v of the n alleles already sampled of type v and q_v the panel frequency.
+- Alternative contributors: sibling P(IBD = 0, 1, 2) = (1/4, 1/2, 1/4); parent IBD = 1; k-th cousin P(IBD = 1) = (1/2)^(2k); unrelated IBD = 0. Each alternative contributor is a single individual (likelihood summed over its genotypes). With `-c single_individual`, U is a further individual, distinct from the alternative contributor.
+- θ: allele probabilities of unknown individuals conditional on the genotype of Q: p(v) = (n_v θ + (1 − θ) q_v) / (1 + (n − 1) θ), with n_v of the n alleles already sampled of type v and q_v the panel frequency.
 - Read error: p = 10^(−Q/10) from the base quality (0–60).
 - Optimization: Nelder–Mead over (f1, f2) with f1, f2 ≥ 0, f1 + f2 ≤ 1, plus explicit evaluation of the f1 = 0 boundary.
 
@@ -128,7 +128,7 @@ Population match test Z-score: 0.80
 }
 ```
 
-- `position_reads`: analysis SNPs; reads as [base, Phred quality]; genotypes of $Q$ (`suspect_gt`) and $K$ (`victim_gt`).
+- `position_reads`: analysis SNPs; reads as [base, Phred quality]; genotypes of Q (`suspect_gt`) and K (`victim_gt`).
 - `population_freqs`: panel allele frequencies for each analysis SNP.
 - `random_positions`: background SNPs, used only by the population match test (optional).
 
