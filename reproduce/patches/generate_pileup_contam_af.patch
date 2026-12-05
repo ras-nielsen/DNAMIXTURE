@@ -1,0 +1,74 @@
+--- a/helpers/generate_pileup.py
++++ b/helpers/generate_pileup.py
+@@ -115,6 +115,7 @@
+     vcf_file,
+     min_maf=0.01,
+     maf_field="AF",
++    contam_af_field=None,
+     n_snps=None,
+     seed=None,
+     sampling_mode="random"
+@@ -144,13 +145,28 @@
+ 
+         if af < min_maf or af > (1 - min_maf):
+             continue
++
++        # Frequency the population contaminant's alleles are drawn from. It is
++        # the analysis frequency unless --contam-af-field names another one,
++        # which is how the ancestry of the unknown component is varied.
++        if contam_af_field is None:
++            contam_af = af
++        else:
++            if contam_af_field not in rec.info:
++                continue
++            caf_raw = rec.info[contam_af_field]
++            if isinstance(caf_raw, (list, tuple)):
++                contam_af = float(caf_raw[0])
++            else:
++                contam_af = float(caf_raw)
+ 
+         row = {
+             "chrom": str(rec.chrom),
+             "pos": rec.pos,
+             "ref": rec.ref,
+             "alt": rec.alts[0],
+-            "af": af
++            "af": af,
++            "contam_af": contam_af
+         }
+ 
+         for sample_id, sample_data in rec.samples.items():
+@@ -236,6 +252,8 @@
+     opt_group = parser.add_argument_group('Optional parameters')
+     opt_group.add_argument('--maf-field', type=str, default="AF",
+                         help='INFO field containing allele frequency')
++    opt_group.add_argument('--contam-af-field', type=str, default=None,
++                          help='INFO field the population contaminant alleles are drawn from (default: --maf-field)')
+     opt_group.add_argument('--min-maf', type=float, default=0.01,
+                         help='Minimum allele frequency')
+     opt_group.add_argument('--n-snps', type=int, default=None,
+@@ -306,6 +324,7 @@
+             args.vcf,
+             min_maf=args.min_maf,
+             maf_field=args.maf_field,
++            contam_af_field=args.contam_af_field,
+             n_snps=args.n_snps,
+             seed=args.seed,
+             sampling_mode=args.sampling_mode
+@@ -363,6 +382,7 @@
+         ref = row['ref']
+         alt = row['alt']
+         af = float(row['af'])
++        contam_af = float(row['contam_af'])
+         
+         # Check if any required genotypes are missing
+         skip = False
+@@ -398,7 +418,7 @@
+             if n == 0:
+                 continue
+             if c["id"] == "population":
+-                nucs += sample_population_bases(ref, alt, af, n)
++                nucs += sample_population_bases(ref, alt, contam_af, n)
+             else:
+                 nucs += get_bases(int(row[c["id"]]), ref, alt, n)
+ 

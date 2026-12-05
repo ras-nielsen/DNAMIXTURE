@@ -45,6 +45,20 @@ typedef struct {
     double lambda_threshold;          // gate threshold C on the LR scale (default 10.0)
     int no_victim;                    // 1 = no victim genome: f2 fixed at 0, 1D optimization of f1
     double theta;                     // coancestry theta between suspect and unknown alleles (default 0)
+    // Direct input (instead of -i): reads, genotype VCFs and an allele-frequency panel
+    char *bam;                        // crime-stain BAM (htslib build)
+    char *mpileup;                    // samtools mpileup text of the crime stain
+    char *panel;                      // allele-frequency panel VCF
+    char *af_field;                   // INFO field holding the allele frequency
+    char *suspect_vcf, *suspect_id;   // suspect genotypes (sample id optional)
+    char *victim_vcf, *victim_id;     // victim genotypes (optional)
+    char *write_json;                 // write the assembled input as JSON
+    int select_only;                  // write the JSON and exit, no analysis
+    long window_size;                 // one analysis SNP per window
+    int background_limit;             // cap on background SNPs (-1 = none)
+    double min_maf;                   // minimum minor allele frequency of a panel site (strict)
+    int min_bq, min_mq, max_depth;    // base/mapping quality, per-site depth cap
+    long seed;                        // seed for random site choices and downsampling
 } Options;
 
 // Hash table for fast allele frequency lookup

@@ -5,6 +5,7 @@
 #include<string.h>
 #include"neldermead.h"
 #include"json_parser.h"
+#include"direct_input.h"
 // Nucleotide encoding: A=0, C=1, G=2, T=3
 #define NUC_A 0
 #define NUC_C 1
@@ -20,7 +21,8 @@ typedef enum {
     LR_L1,           // Suspect vs No-suspect
     LR_L2,           // Suspect vs Sibling
     LR_L3,           // Suspect vs Parent
-    LR_L4            // Suspect vs Cousin
+    LR_L4,           // Suspect vs Cousin
+    LR_L5            // Suspect vs Unrelated individual
 } LikelihoodRatioType;
 
 // Contaminant model types
@@ -35,7 +37,8 @@ typedef enum {
     HYPO_NOSUSPECT,
     HYPO_SIBLING,
     HYPO_PARENT,
-    HYPO_COUSIN
+    HYPO_COUSIN,
+    HYPO_UNRELATED
 } HypothesisType;
 
 // Analysis parameters - passed to likelihood functions
@@ -1037,6 +1040,10 @@ static double neg_loglik_at(double f1_opt, double f2_opt)
                                 loglik = sum_log_likelihood_4param(opt_context->data, f1_opt, f2_opt, opt_context->params.error_adj,
                                                                    opt_context->params.cousin_k, log_cousin_likelihood_single_snp);
                                 break;
+                        case HYPO_UNRELATED:
+                                loglik = sum_log_likelihood_3param(opt_context->data, f1_opt, f2_opt, opt_context->params.error_adj,
+                                                                   log_unrelated_likelihood_single_snp);
+                                break;
                         default:
                                 fprintf(stderr, "Error: Invalid hypothesis type for 2D optimization\n");
                                 exit(1);
@@ -1058,6 +1065,10 @@ static double neg_loglik_at(double f1_opt, double f2_opt)
                         case HYPO_COUSIN:
                                 loglik = sum_log_likelihood_4param(opt_context->data, f1_opt, f2_opt, opt_context->params.error_adj,
                                                                    opt_context->params.cousin_k, log_cousin_likelihood_single_indiv_contam_single_snp);
+                                break;
+                        case HYPO_UNRELATED:
+                                loglik = sum_log_likelihood_3param(opt_context->data, f1_opt, f2_opt, opt_context->params.error_adj,
+                                                                   log_unrelated_likelihood_single_indiv_contam_single_snp);
                                 break;
                         default:
                                 fprintf(stderr, "Error: Invalid hypothesis type for 2D optimization\n");
@@ -1108,12 +1119,15 @@ double objective_1d(const double params[])
 
 // Generic 2D optimizer: optimize f1 and f2
 // Uses opt_context to determine which hypothesis and model to optimize
+double optimize_f2_only(double *f2_hat);   // defined below; used for the f1 = 0 boundary
+
 double optimize_f1_f2(double *f1_hat, double *f2_hat)
 {
         double x[2], fmin, best_fmin;
         double starts[4][2] = {{opt_context->f1_init, opt_context->f2_init},
                                {0.05, 0.05}, {0.7, 0.1}, {0.05, 0.6}};
         int s;
+        double f2_boundary, loglik_boundary;
 
         // Nelder-Mead with parameter transformation
         // step 0.5, ftol 1e-10 (tight tolerance), max 5000 evaluations
@@ -1125,6 +1139,19 @@ double optimize_f1_f2(double *f1_hat, double *f2_hat)
                         best_fmin = fmin;
                         transform_params_2d(x, f1_hat, f2_hat);
                 }
+        }
+
+        // f1 = 0 boundary. Every contributor hypothesis (suspect, sibling, parent,
+        // cousin, unrelated) reduces to the no-contributor model when f1 = 0, so the
+        // no-contributor maximum is a lower bound on this optimization. The interior
+        // search uses a softmax transform in which f1 = 0 lies at -infinity, so
+        // Nelder-Mead can stop short of it; evaluating the boundary explicitly
+        // guarantees that every alternative-contributor likelihood ratio is <= L1.
+        loglik_boundary = optimize_f2_only(&f2_boundary);
+        if (-loglik_boundary < best_fmin) {
+                best_fmin = -loglik_boundary;
+                *f1_hat = 0.0;
+                *f2_hat = f2_boundary;
         }
 
         return -best_fmin;
@@ -1296,11 +1323,12 @@ void print_usage(const char *progname)
         fprintf(stderr, "Required options:\n");
         fprintf(stderr, "  -i, --infile <path>       Input JSON file\n\n");
         fprintf(stderr, "Optional options:\n");
-        fprintf(stderr, "  -l, --lr <type>           Likelihood ratio type: L1, L2, L3, L4\n");
+        fprintf(stderr, "  -l, --lr <type>           Likelihood ratio type: L1, L2, L3, L4, L5\n");
         fprintf(stderr, "                            L1: Suspect vs No-suspect\n");
         fprintf(stderr, "                            L2: Suspect vs Sibling\n");
         fprintf(stderr, "                            L3: Suspect vs Parent\n");
         fprintf(stderr, "                            L4: Suspect vs Cousin\n");
+        fprintf(stderr, "                            L5: Suspect vs Unrelated individual\n");
         fprintf(stderr, "                            (default: compute only the lambda evidence score)\n");
         fprintf(stderr, "  -o, --outfile <path>      Output file (default: stdout)\n");
         fprintf(stderr, "  -c, --contaminant <type>  Contaminant model: population, single_individual\n");
@@ -1315,7 +1343,37 @@ void print_usage(const char *progname)
         fprintf(stderr, "  -C, --lambda-threshold <v> Gate threshold C for lambda, on the LR scale (default: 10)\n");
         fprintf(stderr, "  -t, --theta <value>       Coancestry (Balding-Nichols theta) between the suspect and\n");
         fprintf(stderr, "                            all unknown contributors and relatives' non-IBD alleles (default: 0)\n");
-        fprintf(stderr, "  -h, --help                Show this help message\n");
+        fprintf(stderr, "  -h, --help                Show this help message\n\n");
+        fprintf(stderr, "Direct input (instead of -i):\n");
+        fprintf(stderr, "  --bam <path>              Crime-stain BAM (needs a build with htslib)\n");
+        fprintf(stderr, "  --mpileup <path>          Crime-stain pileup from samtools mpileup\n");
+        fprintf(stderr, "  --panel <path>            Allele-frequency panel VCF\n");
+        fprintf(stderr, "  --af-field <name>         INFO field holding the allele frequency (default: AF)\n");
+        fprintf(stderr, "  --suspect-vcf <path>      Suspect genotype VCF\n");
+        fprintf(stderr, "  --suspect <id>            Suspect sample ID (default: sole sample in the VCF)\n");
+        fprintf(stderr, "  --victim-vcf <path>       Victim genotype VCF (omit with --no-victim)\n");
+        fprintf(stderr, "  --victim <id>             Victim sample ID (default: sole sample in the VCF)\n");
+        fprintf(stderr, "  --window-size <int>       Window size for site selection (default: 100000)\n");
+        fprintf(stderr, "  --background-limit <int>  Cap on background SNPs (default: none)\n");
+        fprintf(stderr, "  --min-maf <value>         Minimum minor allele frequency of a panel site\n");
+        fprintf(stderr, "                            (default: 0.05)\n");
+        fprintf(stderr, "  --min-bq <int>            Minimum base quality (default: 13)\n");
+        fprintf(stderr, "  --min-mq <int>            Minimum mapping quality (default: 30)\n");
+        fprintf(stderr, "  --max-depth <int>         Downsample sites deeper than this (default: 500)\n");
+        fprintf(stderr, "  --seed <int>              Seed for site selection and downsampling (default: 42)\n");
+        fprintf(stderr, "  --write-json <path>       Also write the assembled input as JSON\n");
+        fprintf(stderr, "  --select-only             With --write-json: select markers, write the JSON\n");
+        fprintf(stderr, "                            and exit without computing likelihoods\n");
+}
+
+// Value of a direct-input option, or exit if it is missing
+static char *option_value(int argc, char *argv[], int *i)
+{
+        if (*i + 1 >= argc) {
+                fprintf(stderr, "Error: %s requires an argument\n", argv[*i]);
+                exit(1);
+        }
+        return argv[++(*i)];
 }
 
 Options parse_arguments(int argc, char *argv[])
@@ -1335,6 +1393,18 @@ Options parse_arguments(int argc, char *argv[])
         opts.lambda_threshold = 10.0;
         opts.no_victim = 0;
         opts.theta = 0.0;
+        opts.bam = opts.mpileup = opts.panel = NULL;
+        opts.af_field = "AF";
+        opts.suspect_vcf = opts.suspect_id = opts.victim_vcf = opts.victim_id = NULL;
+        opts.write_json = NULL;
+        opts.select_only = 0;
+        opts.window_size = 100000;
+        opts.background_limit = -1;
+        opts.min_maf = 0.05;
+        opts.min_bq = 13;
+        opts.min_mq = 30;
+        opts.max_depth = 500;
+        opts.seed = 42;
 
         int i;
         for (i = 1; i < argc; i++) {
@@ -1364,8 +1434,10 @@ Options parse_arguments(int argc, char *argv[])
                                         opts.lr_type = LR_L3;
                                 } else if (strcmp(argv[i], "L4") == 0) {
                                         opts.lr_type = LR_L4;
+                                } else if (strcmp(argv[i], "L5") == 0) {
+                                        opts.lr_type = LR_L5;
                                 } else {
-                                        fprintf(stderr, "Error: Invalid LR type '%s'. Must be L1, L2, L3, or L4\n", argv[i]);
+                                        fprintf(stderr, "Error: Invalid LR type '%s'. Must be L1, L2, L3, L4, or L5\n", argv[i]);
                                         exit(1);
                                 }
                         } else {
@@ -1449,6 +1521,40 @@ Options parse_arguments(int argc, char *argv[])
                                 fprintf(stderr, "Error: -C/--lambda-threshold requires an argument\n");
                                 exit(1);
                         }
+                } else if (strcmp(argv[i], "--bam") == 0) {
+                        opts.bam = option_value(argc, argv, &i);
+                } else if (strcmp(argv[i], "--mpileup") == 0) {
+                        opts.mpileup = option_value(argc, argv, &i);
+                } else if (strcmp(argv[i], "--panel") == 0) {
+                        opts.panel = option_value(argc, argv, &i);
+                } else if (strcmp(argv[i], "--af-field") == 0) {
+                        opts.af_field = option_value(argc, argv, &i);
+                } else if (strcmp(argv[i], "--suspect-vcf") == 0) {
+                        opts.suspect_vcf = option_value(argc, argv, &i);
+                } else if (strcmp(argv[i], "--suspect") == 0) {
+                        opts.suspect_id = option_value(argc, argv, &i);
+                } else if (strcmp(argv[i], "--victim-vcf") == 0) {
+                        opts.victim_vcf = option_value(argc, argv, &i);
+                } else if (strcmp(argv[i], "--victim") == 0) {
+                        opts.victim_id = option_value(argc, argv, &i);
+                } else if (strcmp(argv[i], "--write-json") == 0) {
+                        opts.write_json = option_value(argc, argv, &i);
+                } else if (strcmp(argv[i], "--select-only") == 0) {
+                        opts.select_only = 1;
+                } else if (strcmp(argv[i], "--window-size") == 0) {
+                        opts.window_size = atol(option_value(argc, argv, &i));
+                } else if (strcmp(argv[i], "--background-limit") == 0) {
+                        opts.background_limit = atoi(option_value(argc, argv, &i));
+                } else if (strcmp(argv[i], "--min-maf") == 0) {
+                        opts.min_maf = atof(option_value(argc, argv, &i));
+                } else if (strcmp(argv[i], "--min-bq") == 0) {
+                        opts.min_bq = atoi(option_value(argc, argv, &i));
+                } else if (strcmp(argv[i], "--min-mq") == 0) {
+                        opts.min_mq = atoi(option_value(argc, argv, &i));
+                } else if (strcmp(argv[i], "--max-depth") == 0) {
+                        opts.max_depth = atoi(option_value(argc, argv, &i));
+                } else if (strcmp(argv[i], "--seed") == 0) {
+                        opts.seed = atol(option_value(argc, argv, &i));
                 } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
                         print_usage(argv[0]);
                         exit(0);
@@ -1460,9 +1566,35 @@ Options parse_arguments(int argc, char *argv[])
         }
 
         // Validate required arguments
-        if (opts.infile == NULL) {
+        int direct = (opts.bam != NULL) + (opts.mpileup != NULL);
+        if (direct > 1 || (direct && opts.infile)) {
+                fprintf(stderr, "Error: use only one of -i/--infile, --bam and --mpileup\n");
+                exit(1);
+        }
+        if (direct) {
+                if (!opts.panel || !opts.suspect_vcf) {
+                        fprintf(stderr, "Error: --bam/--mpileup need --panel and --suspect-vcf\n");
+                        exit(1);
+                }
+                if (!opts.victim_vcf && !opts.no_victim) {
+                        fprintf(stderr, "Error: no --victim-vcf given; add --no-victim to analyze without a victim\n");
+                        exit(1);
+                }
+                if (opts.window_size < 1 || opts.max_depth < 1 || opts.min_maf < 0.0 || opts.min_maf >= 0.5) {
+                        fprintf(stderr, "Error: invalid --window-size, --max-depth or --min-maf\n");
+                        exit(1);
+                }
+        } else if (opts.infile == NULL) {
                 fprintf(stderr, "Error: Input file (-i/--infile) is required\n");
                 print_usage(argv[0]);
+                exit(1);
+        }
+        if (opts.write_json && !direct) {
+                fprintf(stderr, "Error: --write-json needs --bam or --mpileup\n");
+                exit(1);
+        }
+        if (opts.select_only && !opts.write_json) {
+                fprintf(stderr, "Error: --select-only needs --write-json\n");
                 exit(1);
         }
         if (!opts.lr_given && !opts.compute_lambda) {
@@ -1547,6 +1679,11 @@ int calculate_likelihood_ratios(){
                         lr_name = "L4";
                         alt_name = "Cousin";
                         break;
+                case LR_L5:
+                        alt_hypo = HYPO_UNRELATED;
+                        lr_name = "L5";
+                        alt_name = "Unrelated";
+                        break;
                 default:
                         fprintf(stderr, "Error: Unknown likelihood ratio type\n");
                         if (outfp != stdout) fclose(outfp);
@@ -1628,7 +1765,8 @@ int main(int argc, char *argv[])
         global_opts = parse_arguments(argc, argv);
 
         fprintf(stderr, "=== Forensic DNA Mixture Analysis ===\n");
-        fprintf(stderr, "Input file: %s\n", global_opts.infile);
+        fprintf(stderr, "Input file: %s\n", global_opts.infile ? global_opts.infile
+                : (global_opts.bam ? global_opts.bam : global_opts.mpileup));
         fprintf(stderr, "Output file: %s\n", global_opts.outfile ? global_opts.outfile : "stdout");
         if (global_opts.lr_given) {
                 fprintf(stderr, "Likelihood ratio: L%d\n", global_opts.lr_type + 1);
@@ -1647,8 +1785,17 @@ int main(int argc, char *argv[])
         }
         fprintf(stderr, "\n");
 
-        // Parse the data file
-        parse_data();
+        // Parse the data file, or read BAM/mpileup and VCF input directly
+        if (global_opts.bam || global_opts.mpileup) {
+                load_direct_input();
+                if (global_opts.write_json) write_json_input(global_opts.write_json);
+                if (global_opts.select_only) {
+                        fprintf(stderr, "Marker selection written; exiting (--select-only)\n");
+                        return 0;
+                }
+        } else {
+                parse_data();
+        }
 
         // Test if suspect genotype matches reference population
         test_population_match();
