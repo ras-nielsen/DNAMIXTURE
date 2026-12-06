@@ -3,6 +3,7 @@
 #include<ctype.h>
 #include<math.h>
 #include<string.h>
+#include<strings.h>
 #include"neldermead.h"
 #include"json_parser.h"
 #include"direct_input.h"
@@ -18,17 +19,17 @@ Options global_opts;
 
 // Likelihood ratio types
 typedef enum {
-    LR_L1,           // Suspect vs No-suspect
-    LR_L2,           // Suspect vs Sibling
-    LR_L3,           // Suspect vs Parent
-    LR_L4,           // Suspect vs Cousin
-    LR_L5            // Suspect vs Unrelated individual
+    LR_L1,           // L_0: Q vs. no alternative contributor
+    LR_L2,           // L_S: Q vs. a sibling of Q
+    LR_L3,           // L_P: Q vs. a parent or child of Q
+    LR_L4,           // L_C: Q vs. a k-th cousin of Q
+    LR_L5            // L_U: Q vs. an individual unrelated to Q
 } LikelihoodRatioType;
 
-// Contaminant model types
+// Models for the unknown DNA U
 typedef enum {
-    CONTAM_POPULATION,       // General population contaminant
-    CONTAM_SINGLE_INDIV      // Single individual contaminant
+    CONTAM_POPULATION,       // U: reads drawn independently from the population
+    CONTAM_SINGLE_INDIV      // U: DNA from a single unknown individual
 } ContaminantModel;
 
 // Hypothesis type - determines which likelihood function to use
@@ -143,208 +144,6 @@ void set_snp_genotypes(SNPData *snp, int victim_g1, int victim_g2, int suspect_g
         snp->victim_genotype[1] = victim_g2;
         snp->suspect_genotype[0] = suspect_g1;
         snp->suspect_genotype[1] = suspect_g2;
-}
-
-int static z_rndu=137;
-void SetSeed(int seed)
-{
-   z_rndu = 170*(seed%178) + 137;
-}
-
-double uniform()
-{
-/*
-
-	U(0,1): AS 183: Appl. Stat. 31:188-190
-   Wichmann BA & Hill ID.  1982.  An efficient and portable
-   pseudo-random number generator.  Appl. Stat. 31:188-190
-
-   x, y, z are any numbers in the range 1-30000.  Integer operation up
-   to 30323 required.
-   
-   Suggested to me by Z. Yang who also provided me with
-   the source code used here.
-*/
-   static int x_rndu=11, y_rndu=23;
-   double r;
-
-   x_rndu = 171*(x_rndu%177) -  2*(x_rndu/177);
-   y_rndu = 172*(y_rndu%176) - 35*(y_rndu/176);
-   z_rndu = 170*(z_rndu%178) - 63*(z_rndu/178);
-   if (x_rndu<0) x_rndu+=30269;
-   if (y_rndu<0) y_rndu+=30307;
-   if (z_rndu<0) z_rndu+=30323;
-   r = x_rndu/30269.0 + y_rndu/30307.0 + z_rndu/30323.0;
-   return (r-(int)r);
-}
-
-// Global flag for population mismatch warning
-static int global_population_mismatch = 0;
-static int global_population_test_done = 0;
-static double global_mismatch_zscore = 0.0;
-
-// ============================================================================
-// POPULATION-GENOTYPE MATCH TEST
-// ============================================================================
-// Tests if suspect genotype matches reference population allele frequencies
-// Compares observed statistic to simulated distribution under HWE
-
-void test_population_match(void)
-{
-	int i, j, s, idx;
-	int num_valid_snps = 0;
-	double t_observed = 0.0;
-	double t_simulated[1000];
-	double mean_t, var_t, sd_t, z_score;
-
-	// First pass: count valid SNPs
-        if (!global_random_snps || global_random_snps->count == 0) {
-        fprintf(stderr, "Warning: No random SNPs for population match test\n");
-        return;
-        }
-
-        num_valid_snps = global_random_snps->count;
-
-	// Allocate arrays to store precomputed values for valid SNPs
-	int *major_allele = (int *)malloc(num_valid_snps * sizeof(int));
-	double *major_freq = (double *)malloc(num_valid_snps * sizeof(double));
-	double (*cumsum)[4] = malloc(num_valid_snps * sizeof(*cumsum));
-
-	if (!major_allele || !major_freq || !cumsum ) {
-		fprintf(stderr, "Error: Failed to allocate memory for population match test\n");
-		exit(1);
-	}
-
-	// Precompute major allele, frequency, and cumulative sums for each valid SNP
-	idx = 0;
-	for (s = 0; s < global_random_snps->count; s++) {
-                idx = s;
-		RandomSNP *rsnp = &global_random_snps->snps[s];
-
-		// Find major allele (highest frequency)
-		major_allele[idx] = 0;
-		double max_freq = rsnp->AF[0];
-		for (i = 1; i < 4; i++) {
-			if (rsnp->AF[i] > max_freq) {
-				max_freq = rsnp->AF[i];
-				major_allele[idx] = i;
-			}
-		}
-		major_freq[idx] = max_freq;
-
-		// Precompute cumulative frequencies for sampling
-		cumsum[idx][0] = rsnp->AF[0];
-		for (i = 1; i < 4; i++) {
-			cumsum[idx][i] = cumsum[idx][i-1] + rsnp->AF[i];
-		}
-	}
-
-	// Calculate observed t for the suspect
-	for (idx = 0; idx < num_valid_snps; idx++) {
-		RandomSNP *rsnp = &global_random_snps->snps[idx];
-		double f_i = major_freq[idx];
-
-		// Code suspect genotype relative to major allele
-		double g_i;
-		int allele1 = rsnp->suspect_gt[0];
-		int allele2 = rsnp->suspect_gt[1];
-		if (allele1 == major_allele[idx] && allele2 == major_allele[idx]) {
-			g_i = 1.0;
-		} else if (allele1 == major_allele[idx] || allele2 == major_allele[idx]) {
-			g_i = 0.5;
-		} else {
-			g_i = 0.0;
-		}
-
-		t_observed += (f_i - g_i) * (f_i - g_i);
-	}
-
-	// Simulate 1000 random genomes under HWE
-	for (j = 0; j < 1000; j++) {
-		t_simulated[j] = 0.0;
-
-		for (idx = 0; idx < num_valid_snps; idx++) {
-			double f_i = major_freq[idx];
-
-			// Sample first allele (fallback = last allele in case
-			// roundoff puts the draw past the final cumulative bin)
-			double u1 = uniform();
-			int sim_allele1 = 3;
-			for (i = 0; i < 4; i++) {
-				if (u1 < cumsum[idx][i]) {
-					sim_allele1 = i;
-					break;
-				}
-			}
-
-			// Sample second allele
-			double u2 = uniform();
-			int sim_allele2 = 3;
-			for (i = 0; i < 4; i++) {
-				if (u2 < cumsum[idx][i]) {
-					sim_allele2 = i;
-					break;
-				}
-			}
-
-			// Code simulated genotype relative to major allele
-			double g_sim;
-			if (sim_allele1 == major_allele[idx] && sim_allele2 == major_allele[idx]) {
-				g_sim = 1.0;
-			} else if (sim_allele1 == major_allele[idx] || sim_allele2 == major_allele[idx]) {
-				g_sim = 0.5;
-			} else {
-				g_sim = 0.0;
-			}
-
-			t_simulated[j] += (f_i - g_sim) * (f_i - g_sim);
-		}
-	}
-
-	// Free precomputed arrays
-	free(major_allele);
-	free(major_freq);
-	free(cumsum);
-
-	// Calculate mean and SD of simulated values
-	mean_t = 0.0;
-	for (j = 0; j < 1000; j++) {
-		mean_t += t_simulated[j];
-	}
-	mean_t /= 1000.0;
-
-	var_t = 0.0;
-	for (j = 0; j < 1000; j++) {
-		var_t += (t_simulated[j] - mean_t) * (t_simulated[j] - mean_t);
-	}
-	var_t /= 999.0;  // Sample variance
-	sd_t = sqrt(var_t);
-
-	// Calculate Z-score
-	if (sd_t > 0.0) {
-		z_score = (t_observed - mean_t) / sd_t;
-		global_population_test_done = 1;
-	} else {
-		fprintf(stderr, "Warning: population match test degenerate (simulated SD = 0); test skipped\n");
-		z_score = 0.0;
-	}
-	global_mismatch_zscore = z_score;
-
-	// Report results
-	fprintf(stderr, "\n=== Population Match Test ===\n");
-	fprintf(stderr, "Number of SNPs tested: %d\n", num_valid_snps);
-	fprintf(stderr, "Observed t statistic: %.4f\n", t_observed);
-	fprintf(stderr, "Simulated mean: %.4f, SD: %.4f\n", mean_t, sd_t);
-	fprintf(stderr, "Z-score: %.2f standard deviations from mean\n", z_score);
-
-	if (fabs(z_score) > 2.0) {
-		global_population_mismatch = 1;
-		fprintf(stderr, "\nMISMATCH BETWEEN SUSPECT AND REFERENCE POPULATION. RESULTS MAY NOT BE RELIABLE.\n");
-	} else {
-		global_population_mismatch = 0;
-		fprintf(stderr, "Suspect genotype consistent with reference population.\n");
-	}
-	fprintf(stderr, "==============================\n");
 }
 
 // ============================================================================
@@ -1279,104 +1078,96 @@ double compute_likelihood_ratio(HypothesisType alt_hypothesis,
 }
 
 // ============================================================================
-// LAMBDA EVIDENCE SCORE
-// ============================================================================
-// Lambda = min(L1_pop, L1_ind) if max(L2_pop, L2_ind) > threshold C, else 0,
-// where L1/L2 are log likelihood ratios computed under the population and
-// single-individual contaminant models, and the gate threshold C is on the
-// LR scale (default 10).
-// NOTE: assumes opt_context is set by the caller. Overwrites the context's
-// model and hypothesis fields.
-void compute_lambda_score(double threshold,
-                          double *l1_pop, double *l1_ind,
-                          double *l2_pop, double *l2_ind,
-                          double *lambda_out, int *gate_passed)
-{
-        double f1_hat, f2_hat, loglik_suspect, loglik_alt;
-        double l1[2], l2[2];
-        int m;
-        ContaminantModel models[2] = {CONTAM_POPULATION, CONTAM_SINGLE_INDIV};
-
-        for (m = 0; m < 2; m++) {
-                opt_context->model = models[m];
-
-                opt_context->hypo_type = HYPO_SUSPECT;
-                loglik_suspect = global_opts.no_victim ? optimize_f1_only(&f1_hat)
-                                                       : optimize_f1_f2(&f1_hat, &f2_hat);
-
-                opt_context->hypo_type = HYPO_NOSUSPECT;
-                loglik_alt = global_opts.no_victim ? nosuspect_loglik_novictim()
-                                                   : optimize_f2_only(&f2_hat);
-                l1[m] = loglik_suspect - loglik_alt;
-
-                opt_context->hypo_type = HYPO_SIBLING;
-                loglik_alt = global_opts.no_victim ? optimize_f1_only(&f1_hat)
-                                                   : optimize_f1_f2(&f1_hat, &f2_hat);
-                l2[m] = loglik_suspect - loglik_alt;
-        }
-
-        *l1_pop = l1[0];
-        *l1_ind = l1[1];
-        *l2_pop = l2[0];
-        *l2_ind = l2[1];
-        *gate_passed = (fmax(l2[0], l2[1]) > log(threshold));
-        *lambda_out = *gate_passed ? fmin(l1[0], l1[1]) : 0.0;
-}
-
-// ============================================================================
 // COMMAND-LINE ARGUMENT PARSING
 // ============================================================================
 
-void print_usage(const char *progname)
+#define DNAMIXTURE_VERSION "1.0"
+
+// Likelihood ratios, in the order in which they are reported (bit i of lr_mask)
+enum { LRB_U, LRB_S, LRB_0, LRB_P, LRB_C, N_LRB };
+
+typedef struct {
+        const char *code;       // name in the output, as in the manuscript
+        const char *label;      // alternative to Q
+        const char *row;        // row label in the details table
+        HypothesisType hypo;
+} LRDef;
+
+static const LRDef LR_DEFS[N_LRB] = {
+        {"L_U", "Q vs. an individual unrelated to Q", "Unrelated individual",  HYPO_UNRELATED},
+        {"L_S", "Q vs. a sibling of Q",               "Sibling of Q",          HYPO_SIBLING},
+        {"L_0", "Q vs. no alternative contributor",   "No alternative contr.", HYPO_NOSUSPECT},
+        {"L_P", "Q vs. a parent or child of Q",       "Parent or child of Q",  HYPO_PARENT},
+        {"L_C", "Q vs. a k-th cousin of Q",           "k-th cousin of Q",      HYPO_COUSIN},
+};
+
+// Name of a likelihood ratio on the command line -> bit, or -1.
+// Manuscript names (LU, LS, L0, LP, LC) and the earlier program names (L1-L5).
+static int lr_bit(const char *s)
 {
-        fprintf(stderr, "Usage: %s [options]\n\n", progname);
-        fprintf(stderr, "Required options:\n");
-        fprintf(stderr, "  -i, --infile <path>       Input JSON file\n\n");
-        fprintf(stderr, "Optional options:\n");
-        fprintf(stderr, "  -l, --lr <type>           Likelihood ratio type: L1, L2, L3, L4, L5\n");
-        fprintf(stderr, "                            L1: Suspect vs No-suspect\n");
-        fprintf(stderr, "                            L2: Suspect vs Sibling\n");
-        fprintf(stderr, "                            L3: Suspect vs Parent\n");
-        fprintf(stderr, "                            L4: Suspect vs Cousin\n");
-        fprintf(stderr, "                            L5: Suspect vs Unrelated individual\n");
-        fprintf(stderr, "                            (default: compute only the lambda evidence score)\n");
-        fprintf(stderr, "  -o, --outfile <path>      Output file (default: stdout)\n");
-        fprintf(stderr, "  -c, --contaminant <type>  Contaminant model: population, single_individual\n");
-        fprintf(stderr, "                            (default: population)\n");
-        fprintf(stderr, "  -f1 <value>               Initial f1 value (default: 0.2)\n");
-        fprintf(stderr, "  -f2 <value>               Initial f2 value (default: 0.5)\n");
-        fprintf(stderr, "  -k, --cousin_k <int>      Cousin degree for L4 (default: 1)\n");
-        fprintf(stderr, "  -e, --error_adj <value>   Error adjustment parameter (default: 0.0)\n");
-        fprintf(stderr, "  --no-lambda               Skip the lambda evidence score (single analysis only)\n");
-        fprintf(stderr, "  --no-victim               No victim genome: victim fraction f2 fixed at 0,\n");
-        fprintf(stderr, "                            1D optimization of f1 (victim_gt in input ignored)\n");
-        fprintf(stderr, "  -C, --lambda-threshold <v> Gate threshold C for lambda, on the LR scale (default: 10)\n");
-        fprintf(stderr, "  -t, --theta <value>       Coancestry (Balding-Nichols theta) between the suspect and\n");
-        fprintf(stderr, "                            all unknown contributors and relatives' non-IBD alleles (default: 0)\n");
-        fprintf(stderr, "  -h, --help                Show this help message\n\n");
-        fprintf(stderr, "Direct input (instead of -i):\n");
-        fprintf(stderr, "  --bam <path>              Crime-stain BAM (needs a build with htslib)\n");
-        fprintf(stderr, "  --mpileup <path>          Crime-stain pileup from samtools mpileup\n");
-        fprintf(stderr, "  --panel <path>            Allele-frequency panel VCF\n");
-        fprintf(stderr, "  --af-field <name>         INFO field holding the allele frequency (default: AF)\n");
-        fprintf(stderr, "  --suspect-vcf <path>      Suspect genotype VCF\n");
-        fprintf(stderr, "  --suspect <id>            Suspect sample ID (default: sole sample in the VCF)\n");
-        fprintf(stderr, "  --victim-vcf <path>       Victim genotype VCF (omit with --no-victim)\n");
-        fprintf(stderr, "  --victim <id>             Victim sample ID (default: sole sample in the VCF)\n");
-        fprintf(stderr, "  --window-size <int>       Window size for site selection (default: 100000)\n");
-        fprintf(stderr, "  --background-limit <int>  Cap on background SNPs (default: none)\n");
-        fprintf(stderr, "  --min-maf <value>         Minimum minor allele frequency of a panel site\n");
-        fprintf(stderr, "                            (default: 0.05)\n");
-        fprintf(stderr, "  --min-bq <int>            Minimum base quality (default: 13)\n");
-        fprintf(stderr, "  --min-mq <int>            Minimum mapping quality (default: 30)\n");
-        fprintf(stderr, "  --max-depth <int>         Downsample sites deeper than this (default: 500)\n");
-        fprintf(stderr, "  --seed <int>              Seed for site selection and downsampling (default: 42)\n");
-        fprintf(stderr, "  --write-json <path>       Also write the assembled input as JSON\n");
-        fprintf(stderr, "  --select-only             With --write-json: select markers, write the JSON\n");
-        fprintf(stderr, "                            and exit without computing likelihoods\n");
+        static const char *names[][3] = {
+                {"LU", "L_U", "L5"}, {"LS", "L_S", "L2"}, {"L0", "L_0", "L1"},
+                {"LP", "L_P", "L3"}, {"LC", "L_C", "L4"}};
+        for (int b = 0; b < N_LRB; b++)
+                for (int j = 0; j < 3; j++)
+                        if (strcasecmp(s, names[b][j]) == 0) return b;
+        return -1;
 }
 
-// Value of a direct-input option, or exit if it is missing
+void print_usage(const char *progname)
+{
+        fprintf(stderr,
+"DNAMIXTURE %s: likelihood ratios for a contribution of DNA from a queried\n"
+"individual Q to a mixture that may also contain DNA from a known contributor K\n"
+"and from unknown contributors U, from sequencing reads at SNPs.\n\n"
+"Usage: %s -i <input.json> [options]\n"
+"       %s --mpileup <mixture.pileup> | --bam <mixture.bam> --panel <panel.vcf>\n"
+"            --q-vcf <Q.vcf> --k-vcf <K.vcf> [options]\n\n"
+"Analysis:\n"
+"  -i, --infile <path>       Input JSON\n"
+"  -o, --outfile <path>      Output file (default: stdout)\n"
+"  -l, --lr <list>           Likelihood ratios to report, comma-separated\n"
+"                            (default: LU,LS):\n"
+"                              LU  Q vs. an individual unrelated to Q\n"
+"                              LS  Q vs. a sibling of Q\n"
+"                              L0  Q vs. no alternative contributor\n"
+"                              LP  Q vs. a parent or child of Q\n"
+"                              LC  Q vs. a k-th cousin of Q (see -k)\n"
+"  -u, --unknown <model>     Use one model for U: population or individual\n"
+"                            (default: both, each likelihood ratio profiled\n"
+"                            over the two models)\n"
+"  -k, --cousin-k <int>      Degree k of the cousin for LC (default: 1)\n"
+"  -t, --theta <value>       Balding-Nichols coancestry coefficient between Q and\n"
+"                            the unknown individuals (default: 0)\n"
+"  --no-k                    No known contributor: fraction of DNA from K fixed\n"
+"                            at 0 (genotypes of K in the input are ignored)\n"
+"  -e, --error-adj <value>   Additional error e: p'(x|nt) = (p(x|nt) + e)/(1 + 4e)\n"
+"                            (default: 0)\n"
+"  -f1, -f2 <value>          Starting values of the optimizer for the fractions\n"
+"                            of DNA from Q and K (default: 0.2, 0.5)\n"
+"  -h, --help                Show this message\n\n"
+"Direct input (instead of -i):\n"
+"  --bam <path>              Reads of the mixture, BAM (needs a build with htslib)\n"
+"  --mpileup <path>          Reads of the mixture, samtools mpileup output\n"
+"  --panel <path>            Allele-frequency panel VCF\n"
+"  --af-field <name>         INFO field holding the allele frequency (default: AF)\n"
+"  --q-vcf <path>            Genotypes of Q\n"
+"  --q-id <id>               Sample of Q in that VCF (default: its only sample)\n"
+"  --k-vcf <path>            Genotypes of K (omit with --no-k)\n"
+"  --k-id <id>               Sample of K in that VCF (default: its only sample)\n"
+"  --window-size <int>       One SNP per window of this size, bp (default: 100000)\n"
+"  --min-maf <value>         Minimum minor allele frequency in the panel\n"
+"                            (default: 0.05)\n"
+"  --min-bq <int>            Minimum base quality (default: 13)\n"
+"  --min-mq <int>            Minimum mapping quality (default: 30)\n"
+"  --max-depth <int>         Downsample sites deeper than this (default: 500)\n"
+"  --seed <int>              Seed for downsampling (default: 42)\n"
+"  --write-json <path>       Also write the assembled input as JSON\n"
+"  --select-only             With --write-json: write the JSON and exit\n",
+                DNAMIXTURE_VERSION, progname, progname);
+}
+
+// Value of an option, or exit if it is missing
 static char *option_value(int argc, char *argv[], int *i)
 {
         if (*i + 1 >= argc) {
@@ -1386,21 +1177,24 @@ static char *option_value(int argc, char *argv[], int *i)
         return argv[++(*i)];
 }
 
+static int is_opt(const char *a, const char *x, const char *y, const char *z)
+{
+        return strcmp(a, x) == 0 || (y && strcmp(a, y) == 0) || (z && strcmp(a, z) == 0);
+}
+
 Options parse_arguments(int argc, char *argv[])
 {
         Options opts;
         // Set defaults
         opts.infile = NULL;
         opts.outfile = NULL;
-        opts.lr_type = LR_L1;
-        opts.lr_given = 0;
+        opts.lr_mask = (1 << LRB_U) | (1 << LRB_S);
         opts.contam_model = CONTAM_POPULATION;
+        opts.model_given = 0;
         opts.f1_init = 0.2;
         opts.f2_init = 0.5;
         opts.cousin_k = 1;
         opts.error_adj = 0.0;
-        opts.compute_lambda = 1;
-        opts.lambda_threshold = 10.0;
         opts.no_victim = 0;
         opts.theta = 0.0;
         opts.bam = opts.mpileup = opts.panel = NULL;
@@ -1409,168 +1203,107 @@ Options parse_arguments(int argc, char *argv[])
         opts.write_json = NULL;
         opts.select_only = 0;
         opts.window_size = 100000;
-        opts.background_limit = -1;
         opts.min_maf = 0.05;
         opts.min_bq = 13;
         opts.min_mq = 30;
         opts.max_depth = 500;
         opts.seed = 42;
 
-        int i;
-        for (i = 1; i < argc; i++) {
-                if (strcmp(argv[i], "-i") == 0 || strcmp(argv[i], "--infile") == 0) {
-                        if (i + 1 < argc) {
-                                opts.infile = argv[++i];
-                        } else {
-                                fprintf(stderr, "Error: -i/--infile requires an argument\n");
-                                exit(1);
-                        }
-                } else if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--outfile") == 0) {
-                        if (i + 1 < argc) {
-                                opts.outfile = argv[++i];
-                        } else {
-                                fprintf(stderr, "Error: -o/--outfile requires an argument\n");
-                                exit(1);
-                        }
-                } else if (strcmp(argv[i], "-l") == 0 || strcmp(argv[i], "--lr") == 0) {
-                        if (i + 1 < argc) {
-                                i++;
-                                opts.lr_given = 1;
-                                if (strcmp(argv[i], "L1") == 0) {
-                                        opts.lr_type = LR_L1;
-                                } else if (strcmp(argv[i], "L2") == 0) {
-                                        opts.lr_type = LR_L2;
-                                } else if (strcmp(argv[i], "L3") == 0) {
-                                        opts.lr_type = LR_L3;
-                                } else if (strcmp(argv[i], "L4") == 0) {
-                                        opts.lr_type = LR_L4;
-                                } else if (strcmp(argv[i], "L5") == 0) {
-                                        opts.lr_type = LR_L5;
-                                } else {
-                                        fprintf(stderr, "Error: Invalid LR type '%s'. Must be L1, L2, L3, L4, or L5\n", argv[i]);
+        // Old option names (suspect, victim, contaminant) are accepted as aliases
+        for (int i = 1; i < argc; i++) {
+                char *a = argv[i];
+                if (is_opt(a, "-i", "--infile", NULL)) {
+                        opts.infile = option_value(argc, argv, &i);
+                } else if (is_opt(a, "-o", "--outfile", NULL)) {
+                        opts.outfile = option_value(argc, argv, &i);
+                } else if (is_opt(a, "-l", "--lr", NULL)) {
+                        char *list = strdup(option_value(argc, argv, &i)), *tok, *save = NULL;
+                        opts.lr_mask = 0;
+                        for (tok = strtok_r(list, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+                                int b = lr_bit(tok);
+                                if (b < 0) {
+                                        fprintf(stderr, "Error: unknown likelihood ratio '%s' (use LU, LS, L0, LP or LC)\n", tok);
                                         exit(1);
                                 }
-                        } else {
-                                fprintf(stderr, "Error: -l/--lr requires an argument\n");
+                                opts.lr_mask |= 1 << b;
+                        }
+                        free(list);
+                        if (!opts.lr_mask) {
+                                fprintf(stderr, "Error: -l/--lr needs at least one likelihood ratio\n");
                                 exit(1);
                         }
-                } else if (strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--contaminant") == 0) {
-                        if (i + 1 < argc) {
-                                i++;
-                                if (strcmp(argv[i], "population") == 0) {
-                                        opts.contam_model = CONTAM_POPULATION;
-                                } else if (strcmp(argv[i], "single_individual") == 0) {
-                                        opts.contam_model = CONTAM_SINGLE_INDIV;
-                                } else {
-                                        fprintf(stderr, "Error: Invalid contaminant model '%s'\n", argv[i]);
-                                        exit(1);
-                                }
+                } else if (is_opt(a, "-u", "--unknown", "-c") || strcmp(a, "--contaminant") == 0) {
+                        char *v = option_value(argc, argv, &i);
+                        opts.model_given = 1;
+                        if (strcmp(v, "population") == 0) {
+                                opts.contam_model = CONTAM_POPULATION;
+                        } else if (strcmp(v, "individual") == 0 || strcmp(v, "single_individual") == 0) {
+                                opts.contam_model = CONTAM_SINGLE_INDIV;
                         } else {
-                                fprintf(stderr, "Error: -c/--contaminant requires an argument\n");
+                                fprintf(stderr, "Error: unknown model for U '%s' (use population or individual)\n", v);
                                 exit(1);
                         }
-                } else if (strcmp(argv[i], "-f1") == 0) {
-                        if (i + 1 < argc) {
-                                opts.f1_init = atof(argv[++i]);
-                        } else {
-                                fprintf(stderr, "Error: -f1 requires an argument\n");
+                } else if (strcmp(a, "-f1") == 0) {
+                        opts.f1_init = atof(option_value(argc, argv, &i));
+                } else if (strcmp(a, "-f2") == 0) {
+                        opts.f2_init = atof(option_value(argc, argv, &i));
+                } else if (is_opt(a, "-k", "--cousin-k", "--cousin_k")) {
+                        opts.cousin_k = atoi(option_value(argc, argv, &i));
+                        if (opts.cousin_k < 1) {
+                                fprintf(stderr, "Error: -k/--cousin-k must be an integer >= 1\n");
                                 exit(1);
                         }
-                } else if (strcmp(argv[i], "-f2") == 0) {
-                        if (i + 1 < argc) {
-                                opts.f2_init = atof(argv[++i]);
-                        } else {
-                                fprintf(stderr, "Error: -f2 requires an argument\n");
+                } else if (is_opt(a, "-e", "--error-adj", "--error_adj")) {
+                        opts.error_adj = atof(option_value(argc, argv, &i));
+                        if (opts.error_adj < 0.0) {
+                                fprintf(stderr, "Error: -e/--error-adj must be >= 0\n");
                                 exit(1);
                         }
-                } else if (strcmp(argv[i], "-k") == 0 || strcmp(argv[i], "--cousin_k") == 0) {
-                        if (i + 1 < argc) {
-                                opts.cousin_k = atoi(argv[++i]);
-                                if (opts.cousin_k < 1) {
-                                        fprintf(stderr, "Error: -k/--cousin_k must be an integer >= 1\n");
-                                        exit(1);
-                                }
-                        } else {
-                                fprintf(stderr, "Error: -k/--cousin_k requires an argument\n");
+                } else if (is_opt(a, "-t", "--theta", NULL)) {
+                        opts.theta = atof(option_value(argc, argv, &i));
+                        if (opts.theta < 0.0 || opts.theta >= 1.0) {
+                                fprintf(stderr, "Error: -t/--theta must be in [0, 1)\n");
                                 exit(1);
                         }
-                } else if (strcmp(argv[i], "-e") == 0 || strcmp(argv[i], "--error_adj") == 0) {
-                        if (i + 1 < argc) {
-                                opts.error_adj = atof(argv[++i]);
-                                if (opts.error_adj < 0.0) {
-                                        fprintf(stderr, "Error: -e/--error_adj must be >= 0\n");
-                                        exit(1);
-                                }
-                        } else {
-                                fprintf(stderr, "Error: -e/--error_adj requires an argument\n");
-                                exit(1);
-                        }
-                } else if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--theta") == 0) {
-                        if (i + 1 < argc) {
-                                opts.theta = atof(argv[++i]);
-                                if (opts.theta < 0.0 || opts.theta >= 1.0) {
-                                        fprintf(stderr, "Error: -t/--theta must be in [0, 1)\n");
-                                        exit(1);
-                                }
-                        } else {
-                                fprintf(stderr, "Error: -t/--theta requires an argument\n");
-                                exit(1);
-                        }
-                } else if (strcmp(argv[i], "--no-lambda") == 0) {
-                        opts.compute_lambda = 0;
-                } else if (strcmp(argv[i], "--no-victim") == 0) {
+                } else if (is_opt(a, "--no-k", "--no-victim", NULL)) {
                         opts.no_victim = 1;
-                } else if (strcmp(argv[i], "-C") == 0 || strcmp(argv[i], "--lambda-threshold") == 0) {
-                        if (i + 1 < argc) {
-                                opts.lambda_threshold = atof(argv[++i]);
-                                if (opts.lambda_threshold <= 0.0) {
-                                        fprintf(stderr, "Error: --lambda-threshold must be positive\n");
-                                        exit(1);
-                                }
-                        } else {
-                                fprintf(stderr, "Error: -C/--lambda-threshold requires an argument\n");
-                                exit(1);
-                        }
-                } else if (strcmp(argv[i], "--bam") == 0) {
+                } else if (strcmp(a, "--bam") == 0) {
                         opts.bam = option_value(argc, argv, &i);
-                } else if (strcmp(argv[i], "--mpileup") == 0) {
+                } else if (strcmp(a, "--mpileup") == 0) {
                         opts.mpileup = option_value(argc, argv, &i);
-                } else if (strcmp(argv[i], "--panel") == 0) {
+                } else if (strcmp(a, "--panel") == 0) {
                         opts.panel = option_value(argc, argv, &i);
-                } else if (strcmp(argv[i], "--af-field") == 0) {
+                } else if (strcmp(a, "--af-field") == 0) {
                         opts.af_field = option_value(argc, argv, &i);
-                } else if (strcmp(argv[i], "--suspect-vcf") == 0) {
+                } else if (is_opt(a, "--q-vcf", "--suspect-vcf", NULL)) {
                         opts.suspect_vcf = option_value(argc, argv, &i);
-                } else if (strcmp(argv[i], "--suspect") == 0) {
+                } else if (is_opt(a, "--q-id", "--suspect", NULL)) {
                         opts.suspect_id = option_value(argc, argv, &i);
-                } else if (strcmp(argv[i], "--victim-vcf") == 0) {
+                } else if (is_opt(a, "--k-vcf", "--victim-vcf", NULL)) {
                         opts.victim_vcf = option_value(argc, argv, &i);
-                } else if (strcmp(argv[i], "--victim") == 0) {
+                } else if (is_opt(a, "--k-id", "--victim", NULL)) {
                         opts.victim_id = option_value(argc, argv, &i);
-                } else if (strcmp(argv[i], "--write-json") == 0) {
+                } else if (strcmp(a, "--write-json") == 0) {
                         opts.write_json = option_value(argc, argv, &i);
-                } else if (strcmp(argv[i], "--select-only") == 0) {
+                } else if (strcmp(a, "--select-only") == 0) {
                         opts.select_only = 1;
-                } else if (strcmp(argv[i], "--window-size") == 0) {
+                } else if (strcmp(a, "--window-size") == 0) {
                         opts.window_size = atol(option_value(argc, argv, &i));
-                } else if (strcmp(argv[i], "--background-limit") == 0) {
-                        opts.background_limit = atoi(option_value(argc, argv, &i));
-                } else if (strcmp(argv[i], "--min-maf") == 0) {
+                } else if (strcmp(a, "--min-maf") == 0) {
                         opts.min_maf = atof(option_value(argc, argv, &i));
-                } else if (strcmp(argv[i], "--min-bq") == 0) {
+                } else if (strcmp(a, "--min-bq") == 0) {
                         opts.min_bq = atoi(option_value(argc, argv, &i));
-                } else if (strcmp(argv[i], "--min-mq") == 0) {
+                } else if (strcmp(a, "--min-mq") == 0) {
                         opts.min_mq = atoi(option_value(argc, argv, &i));
-                } else if (strcmp(argv[i], "--max-depth") == 0) {
+                } else if (strcmp(a, "--max-depth") == 0) {
                         opts.max_depth = atoi(option_value(argc, argv, &i));
-                } else if (strcmp(argv[i], "--seed") == 0) {
+                } else if (strcmp(a, "--seed") == 0) {
                         opts.seed = atol(option_value(argc, argv, &i));
-                } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+                } else if (is_opt(a, "-h", "--help", NULL)) {
                         print_usage(argv[0]);
                         exit(0);
                 } else {
-                        fprintf(stderr, "Error: Unknown option '%s'\n", argv[i]);
-                        print_usage(argv[0]);
+                        fprintf(stderr, "Error: unknown option '%s' (see %s --help)\n", a, argv[0]);
                         exit(1);
                 }
         }
@@ -1583,11 +1316,11 @@ Options parse_arguments(int argc, char *argv[])
         }
         if (direct) {
                 if (!opts.panel || !opts.suspect_vcf) {
-                        fprintf(stderr, "Error: --bam/--mpileup need --panel and --suspect-vcf\n");
+                        fprintf(stderr, "Error: --bam/--mpileup need --panel and --q-vcf\n");
                         exit(1);
                 }
                 if (!opts.victim_vcf && !opts.no_victim) {
-                        fprintf(stderr, "Error: no --victim-vcf given; add --no-victim to analyze without a victim\n");
+                        fprintf(stderr, "Error: no --k-vcf given; add --no-k to analyze without a known contributor\n");
                         exit(1);
                 }
                 if (opts.window_size < 1 || opts.max_depth < 1 || opts.min_maf < 0.0 || opts.min_maf >= 0.5) {
@@ -1595,8 +1328,7 @@ Options parse_arguments(int argc, char *argv[])
                         exit(1);
                 }
         } else if (opts.infile == NULL) {
-                fprintf(stderr, "Error: Input file (-i/--infile) is required\n");
-                print_usage(argv[0]);
+                fprintf(stderr, "Error: an input is required: -i <input.json>, or --bam/--mpileup (see %s --help)\n", argv[0]);
                 exit(1);
         }
         if (opts.write_json && !direct) {
@@ -1605,10 +1337,6 @@ Options parse_arguments(int argc, char *argv[])
         }
         if (opts.select_only && !opts.write_json) {
                 fprintf(stderr, "Error: --select-only needs --write-json\n");
-                exit(1);
-        }
-        if (!opts.lr_given && !opts.compute_lambda) {
-                fprintf(stderr, "Error: --no-lambda requires -l/--lr (nothing to compute)\n");
                 exit(1);
         }
 
@@ -1632,9 +1360,42 @@ int nucleotide_to_int(char nuc)
         }
 }
 
-int calculate_likelihood_ratios(){
-        fprintf(stderr, "\n=== Calculating Likelihood Ratios ===\n");
+// ============================================================================
+// LIKELIHOOD RATIOS
+// ============================================================================
 
+// Maximum likelihood under one hypothesis and one model for U.
+// f1: fraction of DNA from Q or the alternative contributor; f2: from K.
+static double fit_hypothesis(HypothesisType h, ContaminantModel m, double *f1, double *f2)
+{
+        opt_context->model = m;
+        opt_context->hypo_type = h;
+        if (h == HYPO_NOSUSPECT) {
+                *f1 = 0.0;
+                if (global_opts.no_victim) {
+                        *f2 = 0.0;
+                        return nosuspect_loglik_novictim();   // no free parameters
+                }
+                return optimize_f2_only(f2);
+        }
+        if (global_opts.no_victim) {
+                *f2 = 0.0;
+                return optimize_f1_only(f1);
+        }
+        return optimize_f1_f2(f1, f2);
+}
+
+static void print_row(FILE *fp, const char *hyp, ContaminantModel m, double ll, double f1, double f2, int f1_free)
+{
+        char s1[32], s2[32];
+        if (f1_free) snprintf(s1, sizeof s1, "%.6f", f1); else snprintf(s1, sizeof s1, "-");
+        if (!global_opts.no_victim) snprintf(s2, sizeof s2, "%.6f", f2); else snprintf(s2, sizeof s2, "-");
+        fprintf(fp, "  %-24s %-19s %16.6f %10s %10s\n", hyp,
+                m == CONTAM_POPULATION ? "population" : "single individual", ll, s1, s2);
+}
+
+int calculate_likelihood_ratios(void)
+{
         FILE *outfp = stdout;
         if (global_opts.outfile) {
                 outfp = fopen(global_opts.outfile, "w");
@@ -1644,7 +1405,6 @@ int calculate_likelihood_ratios(){
                 }
         }
 
-        // Set up optimization context
         OptimizationContext context;
         context.data = global_snp_data;
         context.params.error_adj = global_opts.error_adj;
@@ -1654,148 +1414,88 @@ int calculate_likelihood_ratios(){
         context.model = global_opts.contam_model;
         opt_context = &context;
 
-        if (global_opts.theta > 0.0)
-                fprintf(outfp, "Coancestry theta = %g\n", global_opts.theta);
-
-        if (global_opts.lr_given) {
-        // Variables for results
-        double log_lr;
-        double f1_opt_suspect, f2_opt_suspect;
-        double f1_opt_alt, f2_opt_alt;
-        double loglik_suspect, loglik_alt;
-
-        // Determine alternative hypothesis and labels
-        HypothesisType alt_hypo;
-        const char *lr_name, *alt_name;
-
-        switch (global_opts.lr_type) {
-                case LR_L1:
-                        alt_hypo = HYPO_NOSUSPECT;
-                        lr_name = "L1";
-                        alt_name = "No-Suspect";
-                        break;
-                case LR_L2:
-                        alt_hypo = HYPO_SIBLING;
-                        lr_name = "L2";
-                        alt_name = "Sibling";
-                        break;
-                case LR_L3:
-                        alt_hypo = HYPO_PARENT;
-                        lr_name = "L3";
-                        alt_name = "Parent";
-                        break;
-                case LR_L4:
-                        alt_hypo = HYPO_COUSIN;
-                        lr_name = "L4";
-                        alt_name = "Cousin";
-                        break;
-                case LR_L5:
-                        alt_hypo = HYPO_UNRELATED;
-                        lr_name = "L5";
-                        alt_name = "Unrelated";
-                        break;
-                default:
-                        fprintf(stderr, "Error: Unknown likelihood ratio type\n");
-                        if (outfp != stdout) fclose(outfp);
-                        return 1;
+        ContaminantModel models[2] = {CONTAM_POPULATION, CONTAM_SINGLE_INDIV};
+        int nm = 2;
+        if (global_opts.model_given) {
+                models[0] = global_opts.contam_model;
+                nm = 1;
         }
 
-        // Compute likelihood ratio using unified function
-        log_lr = compute_likelihood_ratio(alt_hypo, &f1_opt_suspect, &f2_opt_suspect, &f1_opt_alt, &f2_opt_alt,
-                                          &loglik_suspect, &loglik_alt);
-
-        // Print results
-        const char *model_suffix = (global_opts.contam_model == CONTAM_SINGLE_INDIV) ? " (Single Individual Contaminant)" : "";
-
-        fprintf(outfp, "\nLikelihood Ratio %s: Suspect vs. %s%s\n", lr_name, alt_name, model_suffix);
-        if (global_opts.lr_type == LR_L4) {
-                fprintf(outfp, "Cousin degree k=%d\n", global_opts.cousin_k);
-        }
-        fprintf(outfp, "Log likelihood ratio: %.6f\n\n", log_lr);
-
-        fprintf(outfp, "Model 1 (Suspect): log_likelihood = %.6f, Parameter estimates: f1 = %.6f, f2 = %.6f\n",
-                loglik_suspect, f1_opt_suspect, f2_opt_suspect);
-
-        if (alt_hypo == HYPO_NOSUSPECT) {
-                fprintf(outfp, "Model 2 (%s): log_likelihood = %.6f, Parameter estimates: f2 = %.6f\n",
-                        alt_name, loglik_alt, f2_opt_alt);
-        } else {
-                fprintf(outfp, "Model 2 (%s): log_likelihood = %.6f, Parameter estimates: f1 = %.6f, f2 = %.6f\n",
-                        alt_name, loglik_alt, f1_opt_alt, f2_opt_alt);
-        }
-        }
-
-        // Lambda evidence score (default; disable with --no-lambda)
-        if (global_opts.compute_lambda) {
-                double l1_pop, l1_ind, l2_pop, l2_ind, lambda;
-                int gate_passed;
-                compute_lambda_score(global_opts.lambda_threshold,
-                                     &l1_pop, &l1_ind, &l2_pop, &l2_ind,
-                                     &lambda, &gate_passed);
-                fprintf(outfp, "\nLambda evidence score (threshold C = %g):\n",
-                        global_opts.lambda_threshold);
-                fprintf(outfp, "  log L1 (population contaminant):        %.6f\n", l1_pop);
-                fprintf(outfp, "  log L1 (single individual contaminant): %.6f\n", l1_ind);
-                fprintf(outfp, "  log L2 (population contaminant):        %.6f\n", l2_pop);
-                fprintf(outfp, "  log L2 (single individual contaminant): %.6f\n", l2_ind);
-                if (gate_passed) {
-                        fprintf(outfp, "  Gate passed: max(log L2) = %.6f > log(C) = %.6f\n",
-                                l2_pop > l2_ind ? l2_pop : l2_ind, log(global_opts.lambda_threshold));
-                        fprintf(outfp, "  log Lambda = min(log L1) = %.6f\n", lambda);
-                } else {
-                        fprintf(outfp, "  Gate not passed: max(log L2) = %.6f <= log(C) = %.6f\n",
-                                l2_pop > l2_ind ? l2_pop : l2_ind, log(global_opts.lambda_threshold));
-                        fprintf(outfp, "  log Lambda = 0 (no evidence reported)\n");
+        // Fit Q, then each requested alternative, under each model for U
+        double llq[2], f1q[2], f2q[2];
+        double lla[N_LRB][2], f1a[N_LRB][2], f2a[N_LRB][2], loglr[N_LRB];
+        fprintf(stderr, "\nFitting the hypotheses...\n");
+        for (int j = 0; j < nm; j++)
+                llq[j] = fit_hypothesis(HYPO_SUSPECT, models[j], &f1q[j], &f2q[j]);
+        double maxq = llq[0];
+        for (int j = 1; j < nm; j++) if (llq[j] > maxq) maxq = llq[j];
+        for (int b = 0; b < N_LRB; b++) {
+                if (!(global_opts.lr_mask & (1 << b))) continue;
+                double maxa = -INFINITY;
+                for (int j = 0; j < nm; j++) {
+                        lla[b][j] = fit_hypothesis(LR_DEFS[b].hypo, models[j], &f1a[b][j], &f2a[b][j]);
+                        if (lla[b][j] > maxa) maxa = lla[b][j];
                 }
+                loglr[b] = maxq - maxa;
         }
 
-        // Include population match test results
-        if (global_population_test_done) {
-                fprintf(outfp, "\nPopulation match test Z-score: %.2f\n", global_mismatch_zscore);
-                if (global_population_mismatch) {
-                        fprintf(outfp, "MISMATCH BETWEEN SUSPECT AND REFERENCE POPULATION. RESULTS MAY NOT BE RELIABLE.\n");
-                }
-        } else {
-                fprintf(outfp, "\nPopulation match test: not performed (no background SNPs supplied)\n");
+        // Header
+        long nreads = 0;
+        for (int i = 0; i < global_snp_data->numsnps; i++) nreads += global_snp_data->snps[i].numreads;
+        const char *src = global_opts.infile ? global_opts.infile
+                        : (global_opts.bam ? global_opts.bam : global_opts.mpileup);
+        fprintf(outfp, "DNAMIXTURE %s: likelihood ratios for a contribution of DNA from Q\n", DNAMIXTURE_VERSION);
+        fprintf(outfp, "Input: %s (%d SNPs, %ld reads); %s; theta = %g\n\n", src,
+                global_snp_data->numsnps, nreads,
+                global_opts.no_victim ? "no K (fraction of DNA from K fixed at 0)" : "K present",
+                global_opts.theta);
+
+        // Summary
+        if (nm == 2)
+                fprintf(outfp, "Natural-log likelihood ratios, each profiled over the model for U:\n");
+        else
+                fprintf(outfp, "Natural-log likelihood ratios, %s model for U:\n",
+                        models[0] == CONTAM_POPULATION ? "population" : "single-individual");
+        for (int b = 0; b < N_LRB; b++) {
+                if (!(global_opts.lr_mask & (1 << b))) continue;
+                char lab[64];
+                if (b == LRB_C) snprintf(lab, sizeof lab, "(Q vs. a cousin of Q, k = %d)", global_opts.cousin_k);
+                else snprintf(lab, sizeof lab, "(%s)", LR_DEFS[b].label);
+                fprintf(outfp, "  log %-4s %-40s %14.4f\n", LR_DEFS[b].code, lab, loglr[b]);
         }
+        fprintf(outfp, "Positive values favor a contribution from Q.\n\n");
+
+        // Details
+        fprintf(outfp, "Details. f1: fraction of DNA from Q or the alternative contributor; f2: from K;\n"
+                       "1 - f1 - f2: from U.\n");
+        fprintf(outfp, "  %-24s %-19s %16s %10s %10s\n", "Hypothesis", "Model for U", "log likelihood", "f1", "f2");
+        for (int j = 0; j < nm; j++)
+                print_row(outfp, "Q contributed", models[j], llq[j], f1q[j], f2q[j], 1);
+        for (int b = 0; b < N_LRB; b++) {
+                if (!(global_opts.lr_mask & (1 << b))) continue;
+                char row[32];
+                if (b == LRB_C) snprintf(row, sizeof row, "Cousin of Q (k = %d)", global_opts.cousin_k);
+                else snprintf(row, sizeof row, "%s", LR_DEFS[b].row);
+                for (int j = 0; j < nm; j++)
+                        print_row(outfp, row, models[j], lla[b][j], f1a[b][j], f2a[b][j], b != LRB_0);
+        }
+        if (nm == 2)
+                fprintf(outfp, "log L_X = max over models (Q contributed) - max over models (alternative X)\n");
+        else
+                fprintf(outfp, "log L_X = log likelihood (Q contributed) - log likelihood (alternative X)\n");
 
         if (outfp != stdout) {
                 fclose(outfp);
-                fprintf(stderr, "=== Analysis complete ===\n");
-                fprintf(stderr, "Results written to: %s\n", global_opts.outfile);
-        } else {
-                fprintf(stderr, "\n=== Analysis complete ===\n");
+                fprintf(stderr, "Results written to %s\n", global_opts.outfile);
         }
         return 0;
 }
 
 int main(int argc, char *argv[])
 {
-        // Parse command-line arguments
         global_opts = parse_arguments(argc, argv);
 
-        fprintf(stderr, "=== Forensic DNA Mixture Analysis ===\n");
-        fprintf(stderr, "Input file: %s\n", global_opts.infile ? global_opts.infile
-                : (global_opts.bam ? global_opts.bam : global_opts.mpileup));
-        fprintf(stderr, "Output file: %s\n", global_opts.outfile ? global_opts.outfile : "stdout");
-        if (global_opts.lr_given) {
-                fprintf(stderr, "Likelihood ratio: L%d\n", global_opts.lr_type + 1);
-        } else {
-                fprintf(stderr, "Likelihood ratio: none requested (lambda evidence score only)\n");
-        }
-        fprintf(stderr, "Contaminant model: %s\n",
-                global_opts.contam_model == CONTAM_POPULATION ? "population" : "single_individual");
-        fprintf(stderr, "Initial f1: %.3f, f2: %.3f\n", global_opts.f1_init, global_opts.f2_init);
-        if (global_opts.no_victim) {
-                fprintf(stderr, "No-victim mode: victim fraction f2 fixed at 0\n");
-        }
-        fprintf(stderr, "Error adjustment: %.3f\n", global_opts.error_adj);
-        if (global_opts.lr_type == LR_L4) {
-                fprintf(stderr, "Cousin degree k: %d\n", global_opts.cousin_k);
-        }
-        fprintf(stderr, "\n");
-
-        // Parse the data file, or read BAM/mpileup and VCF input directly
+        fprintf(stderr, "DNAMIXTURE %s\n", DNAMIXTURE_VERSION);
         if (global_opts.bam || global_opts.mpileup) {
                 load_direct_input();
                 if (global_opts.write_json) write_json_input(global_opts.write_json);
@@ -1807,17 +1507,8 @@ int main(int argc, char *argv[])
                 parse_data();
         }
 
-        // Test if suspect genotype matches reference population
-        test_population_match();
+        int rc = calculate_likelihood_ratios();
 
-        // Calculate the likelihood ratios
-        calculate_likelihood_ratios();
-
-        // Cleanup
-        if (global_snp_data) {
-                free_multisnp_data(global_snp_data);
-        }
-
-        return 0;
-}        
-
+        if (global_snp_data) free_multisnp_data(global_snp_data);
+        return rc;
+}

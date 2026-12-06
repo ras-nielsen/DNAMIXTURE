@@ -1,0 +1,18 @@
+DNAMIXTURE 1.0: likelihood ratios for a contribution of DNA from Q
+Input: noncontributor.json (663 SNPs, 6624 reads); K present; theta = 0
+
+Natural-log likelihood ratios, each profiled over the model for U:
+  log L_U  (Q vs. an individual unrelated to Q)           -18.6882
+  log L_S  (Q vs. a sibling of Q)                          -8.7286
+Positive values favor a contribution from Q.
+
+Details. f1: fraction of DNA from Q or the alternative contributor; f2: from K;
+1 - f1 - f2: from U.
+  Hypothesis               Model for U           log likelihood         f1         f2
+  Q contributed            population              -3991.852394   0.010692   0.535828
+  Q contributed            single individual       -3981.162328   0.084299   0.582187
+  Unrelated individual     population              -3962.474135   0.272964   0.536231
+  Unrelated individual     single individual       -3967.766196   0.220821   0.558332
+  Sibling of Q             population              -3983.444743   0.209813   0.536775
+  Sibling of Q             single individual       -3972.433717   0.138633   0.564971
+log L_X = max over models (Q contributed) - max over models (alternative X)

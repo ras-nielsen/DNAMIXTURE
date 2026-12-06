@@ -2,7 +2,7 @@
 
 Simulations, analyses, tables and figures of Nielsen et al., *Forensic likelihood ratios for shotgun sequencing data from DNA mixtures*. Run all steps from this directory.
 
-Software: `environment.yml` (conda), [ped-sim](https://github.com/williamslab/ped-sim), and DNAMIXTURE built in the parent directory (`make`). Simulation helpers come from [GeoGenetics/forensic-mixture-simulations](https://github.com/GeoGenetics/forensic-mixture-simulations) at commit `644f20e`, cloned and patched by `run_all.sh`.
+Software: `environment.yml` (conda), [ped-sim](https://github.com/williamslab/ped-sim), and DNAMIXTURE at commit `940788e` of this repository, the version the manuscript's results were computed with. `run_all.sh` builds it in `ext/dnamixture-940788e/`; later versions of DNAMIXTURE give the same likelihoods but a different output format, which the scripts here do not read. Simulation helpers come from [GeoGenetics/forensic-mixture-simulations](https://github.com/GeoGenetics/forensic-mixture-simulations) at commit `644f20e`, cloned and patched by `run_all.sh`.
 
 ## 1. Simulations
 

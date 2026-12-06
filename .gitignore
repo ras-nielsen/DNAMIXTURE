@@ -12,6 +12,11 @@
 !neldermead.h
 !direct_input.c
 !direct_input.h
+# Example and test
+!example/
+!example/*.json
+!example/expected_*.txt
+!example/run_test.sh
 # Reproduction workflow
 !reproduce/
 !reproduce/analysis/

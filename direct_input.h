@@ -5,7 +5,7 @@
 // build) or a samtools mpileup text file, genotype VCFs and an allele-frequency
 // panel VCF. Mirrors tools/dnamixture_prep.py of forensic-mixture-simulations.
 
-// Fills global_snp_data and global_random_snps from global_opts
+// Fills global_snp_data from global_opts
 int load_direct_input(void);
 
 // Writes the loaded data in DNAMIXTURE's JSON input format

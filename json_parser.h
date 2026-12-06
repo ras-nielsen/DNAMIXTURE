@@ -18,8 +18,8 @@ typedef struct {
 } Read;
 
 typedef struct {
-    int victim_genotype[2];    // victim's diploid genotype at this SNP
-    int suspect_genotype[2];   // suspect's diploid genotype at this SNP
+    int victim_genotype[2];    // genotype of K at this SNP
+    int suspect_genotype[2];   // genotype of Q at this SNP
     Read *reads;               // array of reads at this SNP
     int numreads;              // number of reads at this SNP
     double AF[4];              // allele frequencies [A, C, G, T]
@@ -34,31 +34,28 @@ typedef struct {
 typedef struct {
     char *infile;                     // Input JSON file path
     char *outfile;                    // Output file path (NULL = stdout)
-    int lr_type;                      // Which likelihood ratio to calculate
-    int lr_given;                     // 1 = -l/--lr was supplied (0 = lambda-only run)
-    int contam_model;                 // Contaminant model
+    int lr_mask;                      // likelihood ratios to report (bit i = LR type i)
+    int contam_model;                 // model for U when model_given
+    int model_given;                  // 1 = -u given: one model for U; 0 = profile over both
     double f1_init;                   // Initial f1 value
     double f2_init;                   // Initial f2 value
     int cousin_k;                     // Cousin degree (for L4)
     double error_adj;                 // Error adjustment parameter
-    int compute_lambda;               // 1 = also compute the lambda evidence score (default)
-    double lambda_threshold;          // gate threshold C on the LR scale (default 10.0)
-    int no_victim;                    // 1 = no victim genome: f2 fixed at 0, 1D optimization of f1
-    double theta;                     // coancestry theta between suspect and unknown alleles (default 0)
+    int no_victim;                    // 1 = no K (--no-k): f2 fixed at 0, 1D optimization of f1
+    double theta;                     // coancestry theta between Q and unknown alleles (default 0)
     // Direct input (instead of -i): reads, genotype VCFs and an allele-frequency panel
-    char *bam;                        // crime-stain BAM (htslib build)
-    char *mpileup;                    // samtools mpileup text of the crime stain
+    char *bam;                        // BAM of the mixture (htslib build)
+    char *mpileup;                    // samtools mpileup text of the mixture
     char *panel;                      // allele-frequency panel VCF
     char *af_field;                   // INFO field holding the allele frequency
-    char *suspect_vcf, *suspect_id;   // suspect genotypes (sample id optional)
-    char *victim_vcf, *victim_id;     // victim genotypes (optional)
+    char *suspect_vcf, *suspect_id;   // genotypes of Q (sample id optional)
+    char *victim_vcf, *victim_id;     // genotypes of K (optional)
     char *write_json;                 // write the assembled input as JSON
     int select_only;                  // write the JSON and exit, no analysis
     long window_size;                 // one analysis SNP per window
-    int background_limit;             // cap on background SNPs (-1 = none)
     double min_maf;                   // minimum minor allele frequency of a panel site (strict)
     int min_bq, min_mq, max_depth;    // base/mapping quality, per-site depth cap
-    long seed;                        // seed for random site choices and downsampling
+    long seed;                        // seed for random choices among tied sites and downsampling
 } Options;
 
 // Hash table for fast allele frequency lookup
@@ -74,17 +71,6 @@ typedef struct {
         int count;                    // Number of entries
 } PopFreqHashTable;
 
-typedef struct {
-    double AF[4];
-    int suspect_gt[2];
-} RandomSNP;
-
-typedef struct {
-    int count;
-    RandomSNP *snps;
-} RandomSNPSet;
-
-extern RandomSNPSet *global_random_snps;
 
 // External global variables
 extern PopFreqHashTable *global_popfreq_table;

@@ -7,7 +7,9 @@
 #   PED_SIM=<ped-sim checkout> is needed for the family workflow.
 #
 # Requires: bcftools, samtools, plink, ped-sim, snakemake, python3 (pandas),
-# R (see environment.yml), and a DNAMIXTURE binary built from this repo.
+# R (see environment.yml), and git. DNAMIXTURE is built from commit
+# DNAMIXTURE_COMMIT of this repository, the version the manuscript's results
+# were computed with (later versions changed the output format).
 # Simulation tooling is taken from Abigail Ramsoe's pipeline repository,
 # pinned to the commit in EXT_COMMIT below; this script does not depend on
 # anything else from it.
@@ -17,7 +19,8 @@ cd "$(dirname "$0")"
 EXT_REPO=https://github.com/GeoGenetics/forensic-mixture-simulations
 EXT_COMMIT=${EXT_COMMIT:-644f20ef1c1e3d542d9070ba0874389e58f07c6d}   # the commit the figures were made with
 EXT=ext/forensic-mixture-simulations
-DNAMIXTURE=${DNAMIXTURE:-../DNAMIXTURE}
+DNAMIXTURE_COMMIT=940788e                                        # the version the results were computed with
+DNAMIXTURE=${DNAMIXTURE:-ext/dnamixture-$DNAMIXTURE_COMMIT/DNAMIXTURE}
 
 MODE=${1:-full}
 case "$MODE" in
@@ -26,7 +29,13 @@ case "$MODE" in
   *) echo "usage: $0 [--prepare|--small]"; exit 2 ;;
 esac
 
-[ -x "$DNAMIXTURE" ] || { echo "Build DNAMIXTURE first (make) or set DNAMIXTURE=<path>"; exit 1; }
+if [ ! -x "$DNAMIXTURE" ] && [ "$DNAMIXTURE" = "ext/dnamixture-$DNAMIXTURE_COMMIT/DNAMIXTURE" ]; then
+    echo "== building DNAMIXTURE at commit $DNAMIXTURE_COMMIT"
+    mkdir -p "ext/dnamixture-$DNAMIXTURE_COMMIT"
+    git -C .. archive "$DNAMIXTURE_COMMIT" | tar -x -C "ext/dnamixture-$DNAMIXTURE_COMMIT" &&
+        make -C "ext/dnamixture-$DNAMIXTURE_COMMIT" >/dev/null
+fi
+[ -x "$DNAMIXTURE" ] || { echo "No DNAMIXTURE binary at $DNAMIXTURE (set DNAMIXTURE=<path> to a build of commit $DNAMIXTURE_COMMIT)"; exit 1; }
 
 if [ ! -d "$EXT" ]; then
     echo "== cloning simulation tooling"

@@ -1,4 +1,4 @@
-# Makefile for Forensic DNA Mixture Analysis Tool
+# Makefile for DNAMIXTURE
 # Compiler and flags
 CC = gcc
 CFLAGS = -Wall -O2
@@ -58,9 +58,9 @@ install: $(TARGET)
 uninstall:
 	rm -f /usr/local/bin/$(TARGET)
 
-# Test with sample data (requires a.json in current directory)
+# Run the two example mixtures and compare with the expected output
 test: $(TARGET)
-	./$(TARGET) -i a.json -l L1
+	sh example/run_test.sh ./$(TARGET)
 
 # Help
 help:
@@ -73,7 +73,7 @@ help:
 	@echo "  make cleanall  - Remove all build artifacts and backups"
 	@echo "  make install   - Install to /usr/local/bin (requires sudo)"
 	@echo "  make uninstall - Remove from /usr/local/bin (requires sudo)"
-	@echo "  make test      - Build and run test with a.json"
+	@echo "  make test      - Run the examples and compare with the expected output"
 	@echo "  make help      - Show this help message"
 	@echo ""
 	@echo "Example usage:"

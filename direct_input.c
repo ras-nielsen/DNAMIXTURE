@@ -2,8 +2,7 @@
 // panel VCF. One analysis SNP per window: among panel SNPs with the required
 // genotypes and at least one read, the one with panel AF closest to 0.5 (the
 // selection of helpers/selector.py in forensic-mixture-simulations, applied to
-// all panel SNPs). One random panel SNP per window is used for the population
-// match test. Reads are piled up as by `samtools mpileup -B -q MQ -Q BQ -d 8000`.
+// all panel SNPs). Reads are piled up as by `samtools mpileup -B -q MQ -Q BQ -d 8000`.
 // The result fills the same structures as the JSON parser.
 
 #include <stdio.h>
@@ -51,8 +50,8 @@ static int nuc_index(char c)
 
 static const char NUC_CHARS[4] = {'A', 'C', 'G', 'T'};
 
-// Own random stream (splitmix64), so the population match test's generator
-// is not disturbed and a run from the written JSON reproduces this run.
+// Own random stream (splitmix64), used for downsampling deep sites, so that a
+// run from the written JSON reproduces this run.
 static uint64_t rng_state;
 
 static void rng_seed(long seed)
@@ -183,12 +182,12 @@ static void map_free(SiteMap *m)
 }
 
 // ============================================================================
-// Candidate sites from the panel, grouped in windows; one random background
-// SNP per window
+// Candidate sites from the panel, grouped in windows
 // ============================================================================
 
 static NameList panel_contigs;
-static SiteList analysis, background;  // analysis: all candidate sites
+static SiteList analysis;            // all candidate sites
+static int n_windows;                // windows with at least one candidate site
 static SiteList window;              // candidates of the current window
 static int win_contig = -1;
 static long win_index = -1, last_pos = -1;
@@ -197,7 +196,7 @@ static void flush_window(void)
 {
         if (window.n == 0) return;
         for (int i = 0; i < window.n; i++) sites_push(&analysis, window.s[i]);
-        sites_push(&background, window.s[rng_below(window.n)]);
+        n_windows++;
         window.n = 0;
 }
 
@@ -231,18 +230,6 @@ static void panel_record(int contig, const int *allowed, long pos, const char *r
         sites_push(&window, s);
 }
 
-// Random subset of a site list
-static void limit_sites(SiteList *l, int limit)
-{
-        if (limit < 0 || l->n <= limit) return;
-        for (int i = 0; i < limit; i++) {
-                int j = i + (int)rng_below(l->n - i);
-                Site t = l->s[i];
-                l->s[i] = l->s[j];
-                l->s[j] = t;
-        }
-        l->n = limit;
-}
 
 // ============================================================================
 // Plain-text VCF reading (always available)
@@ -378,12 +365,12 @@ static void text_genotypes(const char *path, const char *sample, const char *lab
                         }
                         nsamples = idx;
                         if (!sample && nsamples != 1) {
-                                fprintf(stderr, "Error: %s VCF has %d samples; use --%s to pick one.\n",
-                                        label, nsamples, label);
+                                fprintf(stderr, "Error: VCF of %s has %d samples; use --%s-id to pick one.\n",
+                                        label, nsamples, label[0] == 'Q' ? "q" : "k");
                                 exit(1);
                         }
                         if (col < 0) {
-                                fprintf(stderr, "Error: sample %s not found in %s VCF.\n", sample, label);
+                                fprintf(stderr, "Error: sample %s not found in the VCF of %s.\n", sample, label);
                                 exit(1);
                         }
                         continue;
@@ -544,14 +531,15 @@ static void hts_genotypes(const char *path, const char *sample, const char *labe
         int ns = bcf_hdr_nsamples(hdr), col;
         if (!sample) {
                 if (ns != 1) {
-                        fprintf(stderr, "Error: %s VCF has %d samples; use --%s to pick one.\n", label, ns, label);
+                        fprintf(stderr, "Error: VCF of %s has %d samples; use --%s-id to pick one.\n", label, ns,
+                                label[0] == 'Q' ? "q" : "k");
                         exit(1);
                 }
                 col = 0;
         } else {
                 col = bcf_hdr_id2int(hdr, BCF_DT_SAMPLE, sample);
                 if (col < 0) {
-                        fprintf(stderr, "Error: sample %s not found in %s VCF.\n", sample, label);
+                        fprintf(stderr, "Error: sample %s not found in the VCF of %s.\n", sample, label);
                         exit(1);
                 }
         }
@@ -879,8 +867,6 @@ static void normalised_freqs(const Site *s, double f[4])
 static int *out_sites;      // analysis index of each loaded SNP
 static int *out_reads;      // site_reads index of each loaded SNP
 static int n_out;
-static int *bg_sites;       // background index of each loaded random SNP
-static int n_bg;
 
 int load_direct_input(void)
 {
@@ -925,23 +911,21 @@ int load_direct_input(void)
         text_select_sites(o->panel, allowed);
 #endif
         free(allowed);
-        limit_sites(&background, o->background_limit);
         fprintf(stderr, "Panel: %d candidate sites in %d windows (%ld bp windows, AF field %s)\n",
-               analysis.n, background.n, o->window_size, o->af_field);
+               analysis.n, n_windows, o->window_size, o->af_field);
 
-        SiteMap amap = {0}, bmap = {0};
+        SiteMap amap = {0};
         map_build(&amap, &analysis);
-        map_build(&bmap, &background);
-        SiteMap *maps[2] = {&amap, &bmap};
-        SiteList *lists[2] = {&analysis, &background};
+        SiteMap *maps[1] = {&amap};
+        SiteList *lists[1] = {&analysis};
 #ifdef HAVE_HTSLIB
-        hts_genotypes(o->suspect_vcf, o->suspect_id, "suspect", maps, lists, 2, 0);
-        if (o->victim_vcf) hts_genotypes(o->victim_vcf, o->victim_id, "victim", maps, lists, 1, 1);
+        hts_genotypes(o->suspect_vcf, o->suspect_id, "Q", maps, lists, 1, 0);
+        if (o->victim_vcf) hts_genotypes(o->victim_vcf, o->victim_id, "K", maps, lists, 1, 1);
 #else
-        text_genotypes(o->suspect_vcf, o->suspect_id, "suspect", maps, lists, 2, 0);
-        if (o->victim_vcf) text_genotypes(o->victim_vcf, o->victim_id, "victim", maps, lists, 1, 1);
+        text_genotypes(o->suspect_vcf, o->suspect_id, "Q", maps, lists, 1, 0);
+        if (o->victim_vcf) text_genotypes(o->victim_vcf, o->victim_id, "K", maps, lists, 1, 1);
 #endif
-        if (!o->victim_vcf) fprintf(stderr, "No victim VCF supplied: analyzing with --no-victim\n");
+        if (!o->victim_vcf) fprintf(stderr, "No VCF for K supplied: analyzing without K (--no-k)\n");
 
         // reads at candidate sites with the required genotypes
         SiteList usable_list = {0};
@@ -998,24 +982,9 @@ int load_direct_input(void)
                 set_snp_af(snp, af);
         }
 
-        // background SNPs for the population match test
-        global_random_snps = malloc(sizeof(RandomSNPSet));
-        global_random_snps->snps = malloc((background.n + 1) * sizeof(RandomSNP));
-        global_random_snps->count = 0;
-        bg_sites = malloc((background.n + 1) * sizeof(int));
-        for (int i = 0; i < background.n; i++) {
-                Site *s = &background.s[i];
-                if (s->sgt[0] < 0) continue;
-                RandomSNP *r = &global_random_snps->snps[global_random_snps->count++];
-                normalised_freqs(s, r->AF);
-                r->suspect_gt[0] = s->sgt[0];
-                r->suspect_gt[1] = s->sgt[1];
-                bg_sites[n_bg++] = i;
-        }
-        fprintf(stderr, "Loaded %d analysis sites and %d background sites\n", n_out, n_bg);
+        fprintf(stderr, "Loaded %d analysis sites\n", n_out);
 
         map_free(&amap);
-        map_free(&bmap);
         map_free(&umap);
         free(usable_list.s);
         free(usable_idx);
@@ -1046,9 +1015,9 @@ void write_json_input(const char *path)
                 for (int j = 0; j < snp->numreads; j++)
                         fprintf(fp, "%s[\"%c\", %d]", j ? ", " : "", NUC_CHARS[snp->reads[j].nucleotide],
                                 (int)snp->reads[j].quality);
-                fprintf(fp, "], \"suspect_gt\": [\"%c\", \"%c\"]", NUC_CHARS[s->sgt[0]], NUC_CHARS[s->sgt[1]]);
+                fprintf(fp, "], \"q_gt\": [\"%c\", \"%c\"]", NUC_CHARS[s->sgt[0]], NUC_CHARS[s->sgt[1]]);
                 if (global_opts.victim_vcf)
-                        fprintf(fp, ", \"victim_gt\": [\"%c\", \"%c\"]", NUC_CHARS[s->vgt[0]], NUC_CHARS[s->vgt[1]]);
+                        fprintf(fp, ", \"k_gt\": [\"%c\", \"%c\"]", NUC_CHARS[s->vgt[0]], NUC_CHARS[s->vgt[1]]);
                 fprintf(fp, "}");
         }
         fprintf(fp, "}, \"population_freqs\": {");
@@ -1057,13 +1026,6 @@ void write_json_input(const char *path)
                 fprintf(fp, "%s\"%s:%ld\": {", k ? ", " : "", panel_contigs.names[s->contig], s->pos);
                 write_freqs(fp, s);
                 fprintf(fp, "}");
-        }
-        fprintf(fp, "}, \"random_positions\": {");
-        for (int k = 0; k < n_bg; k++) {
-                Site *s = &background.s[bg_sites[k]];
-                fprintf(fp, "%s\"%s:%ld\": {", k ? ", " : "", panel_contigs.names[s->contig], s->pos);
-                write_freqs(fp, s);
-                fprintf(fp, ", \"suspect_gt\": [\"%c\", \"%c\"]}", NUC_CHARS[s->sgt[0]], NUC_CHARS[s->sgt[1]]);
         }
         fprintf(fp, "}}");
         fclose(fp);
