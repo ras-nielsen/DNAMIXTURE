@@ -81,6 +81,12 @@
   <li>at least one read of the sample passes the quality filters (base quality ≥ 13, mapping quality ≥ 30).</li>
 </ul>
 <p>The genome is divided into windows of 100 kb (<code>--window-size</code>), and in each window the eligible SNP with panel allele frequency closest to 0.5 is used, giving approximately independent SNPs. The selected data can be saved as JSON with <code>--write-json</code> and analyzed again with <code>-i</code>. JSON input is used as given, without selection.</p>
+<h3>Using your own SNP selection</h3>
+<p>SNPs chosen by the user can be analyzed in two ways:</p>
+<ul>
+  <li><strong>Restricted panel.</strong> Give a panel VCF that contains only the chosen SNPs, with <code>--window-size 1 --min-maf 0</code>, so that every SNP in the panel is used. SNPs without reads in the sample or without genotypes of Q (and K) are still left out. The sample and reference files can otherwise be in any of the formats above.</li>
+  <li><strong>JSON input.</strong> Prepare a JSON file with, for each chosen SNP, the reads of the sample, the genotypes or genotype likelihoods of Q and K, and the panel allele frequencies (<a href="https://github.com/ras-nielsen/DNAMIXTURE#json">format</a>). All SNPs in the file are used. A JSON file in this format can also be written by the program with <code>--write-json</code> and then edited.</li>
+</ul>
 
 <h2 id="install">Installation</h2>
 <p>DNAMIXTURE runs on Mac and Linux and is built from source with a C compiler.</p>
