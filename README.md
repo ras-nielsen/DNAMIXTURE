@@ -219,7 +219,8 @@ The workflow that reproduces the manuscript's simulations, analyses and figures 
 
 ## Citation
 
-Nielsen, R., Ramsøe, A. D., Sikora, M., Willerslev, E. and Korneliussen, T. S. Forensic likelihood ratios for shotgun sequencing data from DNA mixtures. Manuscript in review.
+Nielsen, R., Ramsøe, A. D., Sikora, M., Willerslev, E. and Korneliussen, T. S. (2026). Forensic likelihood ratios for shotgun sequencing data from DNA mixtures. bioRxiv (revised version). doi:10.64898/2026.09.28.755155
+https://www.biorxiv.org/content/10.64898/2026.09.28.755155
 
 ## License
 
