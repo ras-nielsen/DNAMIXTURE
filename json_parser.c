@@ -1,4 +1,5 @@
 #include "json_parser.h"
+#include <math.h>
 
 // Global variable
 PopFreqHashTable *global_popfreq_table = NULL;
@@ -436,6 +437,9 @@ char* parse_position_entry(char *p, int snp_idx, char *json_start)
         int num_reads = 0;
         int suspect_gt[2] = {-1, -1};
         int victim_gt[2] = {-1, -1};
+        double q_gl[10], k_gl[10];      // genotype likelihoods, natural log
+        int q_has_gl = 0, k_has_gl = 0;
+        double panel_an = 0.0;          // chromosomes behind the panel frequency (genotype prior)
 
         // Parse the object fields
         while (1) {
@@ -568,6 +572,42 @@ char* parse_position_entry(char *p, int snp_idx, char *json_start)
 
                         p = skip_whitespace(p);
                         if (*p == ']') p++;  // Skip closing ']'
+                } else if (strcmp(field_name, "q_gl") == 0 || strcmp(field_name, "k_gl") == 0) {
+                        // Genotype likelihoods, log10 Pr(reads | genotype): {"AA": -0.1, "AG": -2.3, "GG": -8.0};
+                        // genotypes not listed have likelihood 0
+                        int is_k = field_name[0] == 'k';
+                        double *gl = is_k ? k_gl : q_gl;
+                        int g;
+                        for (g = 0; g < 10; g++) gl[g] = -INFINITY;
+                        if (*p != '{') {
+                                fprintf(stderr, "Error: %s must be an object such as {\"AA\": -0.1, \"AG\": -2.3, \"GG\": -8.0}\n", field_name);
+                                exit(1);
+                        }
+                        p++;
+                        while (1) {
+                                p = skip_whitespace(p);
+                                if (*p == '}') { p++; break; }
+                                if (*p == ',') { p++; continue; }
+                                char *gname = parse_quoted_string(&p);
+                                p = skip_whitespace(p);
+                                if (*p == ':') p++;
+                                p = skip_whitespace(p);
+                                double val = parse_number(&p);
+                                if (strlen(gname) != 2) {
+                                        fprintf(stderr, "Error: genotype '%s' in %s is not two bases\n", gname, field_name);
+                                        exit(1);
+                                }
+                                int a1 = nucleotide_to_int(gname[0]), a2 = nucleotide_to_int(gname[1]);
+                                if (a1 < 0 || a2 < 0) {
+                                        fprintf(stderr, "Error: genotype '%s' in %s is not two bases\n", gname, field_name);
+                                        exit(1);
+                                }
+                                gl[genotype_index(a1, a2)] = val * log(10.0);
+                                free(gname);
+                        }
+                        if (is_k) k_has_gl = 1; else q_has_gl = 1;
+                } else if (strcmp(field_name, "panel_an") == 0) {
+                        panel_an = parse_number(&p);
                 } else {
                         // Unknown field: skip its value and continue
                         static int unknown_field_warned = 0;
@@ -592,6 +632,10 @@ char* parse_position_entry(char *p, int snp_idx, char *json_start)
         }
 
         // Now populate the SNPData structure
+        // Genotype likelihoods take the place of a genotype (a dummy genotype is set;
+        // the likelihood functions use the genotypes of the GLs)
+        if (q_has_gl && suspect_gt[0] < 0) { suspect_gt[0] = 0; suspect_gt[1] = 0; }
+        if (k_has_gl && victim_gt[0] < 0) { victim_gt[0] = 0; victim_gt[1] = 0; }
         // Without K (--no-k) a missing genotype of K is replaced by a dummy (unused since f2 = 0)
         if (global_opts.no_victim && victim_gt[0] < 0) {
                 victim_gt[0] = 0;
@@ -614,6 +658,9 @@ char* parse_position_entry(char *p, int snp_idx, char *json_start)
                 }
 
                 set_snp_af(&global_snp_data->snps[snp_idx], af);
+                if (q_has_gl) set_snp_gl(&global_snp_data->snps[snp_idx], 0, q_gl);
+                if (k_has_gl) set_snp_gl(&global_snp_data->snps[snp_idx], 1, k_gl);
+                global_snp_data->snps[snp_idx].prior_n = panel_an > 0.0 ? panel_an : 0.0;
         }
 
         // Cleanup

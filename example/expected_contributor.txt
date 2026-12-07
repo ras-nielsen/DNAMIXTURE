@@ -1,4 +1,4 @@
-DNAMIXTURE 1.0: likelihood ratios for a contribution of DNA from Q
+DNAMIXTURE 1.1: likelihood ratios for a contribution of DNA from Q
 Input: contributor.json (663 SNPs, 6624 reads); K present; theta = 0
 
 Natural-log likelihood ratios, each profiled over the model for U:

@@ -112,6 +112,13 @@ void free_multisnp_data(MultiSNPData *data)
                         if (data->snps[i].cache) {
                                 free(data->snps[i].cache);
                         }
+                        if (data->snps[i].npairs > 1) {
+                                for (int p = 0; p < data->snps[i].npairs; p++)
+                                        free(data->snps[i].pair_cache[p]);
+                                free(data->snps[i].pair_cache);
+                                free(data->snps[i].pair_g);
+                                free(data->snps[i].pair_lw);
+                        }
                 }
                 free(data->snps);
         }
@@ -144,6 +151,23 @@ void set_snp_genotypes(SNPData *snp, int victim_g1, int victim_g2, int suspect_g
         snp->victim_genotype[1] = victim_g2;
         snp->suspect_genotype[0] = suspect_g1;
         snp->suspect_genotype[1] = suspect_g2;
+}
+
+// Index of the unordered genotype {a1, a2} among AA, AC, AG, AT, CC, CG, CT, GG, GT, TT
+static const int GT_A1[10] = {0, 0, 0, 0, 1, 1, 1, 2, 2, 3};
+static const int GT_A2[10] = {0, 1, 2, 3, 1, 2, 3, 2, 3, 3};
+int genotype_index(int a1, int a2)
+{
+        if (a1 > a2) { int t = a1; a1 = a2; a2 = t; }
+        return a1 * 4 - a1 * (a1 - 1) / 2 + (a2 - a1);
+}
+
+// Genotype likelihoods of Q (is_k = 0) or K (is_k = 1), natural log
+void set_snp_gl(SNPData *snp, int is_k, const double log_gl[10])
+{
+        double *d = is_k ? snp->kgl : snp->qgl;
+        for (int g = 0; g < 10; g++) d[g] = log_gl[g];
+        if (is_k) snp->k_has_gl = 1; else snp->q_has_gl = 1;
 }
 
 // ============================================================================
@@ -294,6 +318,13 @@ void inverse_transform_2d(double f1, double f2, double params[])
 // CORE MULTI-SNP LIKELIHOOD FUNCTIONS
 // ============================================================================
 
+// Log of the fraction of DNA from U, 1 - f1 - f2; exactly -infinity with
+// --no-contamination (f2 = 1 - f1 there, and 1 - f1 - f2 can round below 0)
+static double log_fu(double f1, double f2)
+{
+        return global_opts.no_contam ? -INFINITY : log(1.0 - f1 - f2);
+}
+
 // Contaminant likelihood at a single SNP: p(read | contaminant, AF)
 // Sums over all possible alleles weighted by allele frequency
 double log_read_given_contaminant(Read read, double AF[4], double error_adj)
@@ -408,7 +439,7 @@ double log_suspect_likelihood_single_snp(SNPData *snp, double f1_val, double f2_
 {
         double log_lik = 0.0;
         int i;
-        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log(1.0 - f1_val - f2_val);
+        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log_fu(f1_val, f2_val);
 
         if (!snp->cache) build_snp_cache(snp, error_adj);
         for (i = 0; i < snp->numreads; i++) {
@@ -430,7 +461,7 @@ double log_nosuspect_likelihood_single_snp(SNPData *snp, double f2_val, double e
 {
         double log_lik = 0.0;
         int i;
-        double lf2 = log(f2_val), lfc = log(1.0 - f2_val);
+        double lf2 = log(f2_val), lfc = log_fu(0.0, f2_val);
 
         if (!snp->cache) build_snp_cache(snp, error_adj);
         for (i = 0; i < snp->numreads; i++) {
@@ -453,7 +484,7 @@ double log_parent_likelihood_single_snp(SNPData *snp, double f1_val, double f2_v
         double log_sum_products[8];  // 2 suspect alleles * 4 population alleles
         int idx = 0;
         int k, v, i;
-        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log(1.0 - f1_val - f2_val);
+        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log_fu(f1_val, f2_val);
 
         if (!snp->cache) build_snp_cache(snp, error_adj);
         for (k = 0; k < 2; k++) {  // Loop over suspect's two alleles
@@ -494,7 +525,7 @@ double log_unrelated_likelihood_single_snp(SNPData *snp, double f1_val, double f
         double log_genotype_terms[10];
         int idx = 0;
         int g;
-        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log(1.0 - f1_val - f2_val);
+        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log_fu(f1_val, f2_val);
 
         if (!snp->cache) build_snp_cache(snp, error_adj);
         for (g = 0; g < 10; g++) {
@@ -584,7 +615,7 @@ double log_suspect_likelihood_single_indiv_contam_single_snp(SNPData *snp, doubl
         double log_genotype_terms[10];  // 10 possible genotypes (4 homozygous + 6 heterozygous)
         int idx = 0;
         int g;
-        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log(1.0 - f1_val - f2_val);
+        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log_fu(f1_val, f2_val);
 
         if (!snp->cache) build_snp_cache(snp, error_adj);
         // Sum over all possible contaminant genotypes
@@ -615,7 +646,7 @@ double log_nosuspect_likelihood_single_indiv_contam_single_snp(SNPData *snp, dou
         double log_genotype_terms[10];
         int idx = 0;
         int g;
-        double lf2 = log(f2_val), lfc = log(1.0 - f2_val);
+        double lf2 = log(f2_val), lfc = log_fu(0.0, f2_val);
 
         if (!snp->cache) build_snp_cache(snp, error_adj);
         for (g = 0; g < 10; g++) {
@@ -644,7 +675,7 @@ double log_parent_likelihood_single_indiv_contam_single_snp(SNPData *snp, double
         double log_parent_genotype_terms[8];  // 2 suspect alleles * 4 population alleles
         int parent_idx = 0;
         int k, v;
-        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log(1.0 - f1_val - f2_val);
+        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log_fu(f1_val, f2_val);
 
         if (!snp->cache) build_snp_cache(snp, error_adj);
         // Sum over possible parent genotypes
@@ -694,7 +725,7 @@ double log_unrelated_likelihood_single_indiv_contam_single_snp(SNPData *snp, dou
         double log_genotype_terms[100];
         int idx = 0;
         int gr, gc;
-        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log(1.0 - f1_val - f2_val);
+        double lf1 = log(f1_val), lf2 = log(f2_val), lf3 = log_fu(f1_val, f2_val);
 
         if (!snp->cache) build_snp_cache(snp, error_adj);
         for (gr = 0; gr < 10; gr++) {
@@ -770,15 +801,144 @@ typedef double (*likelihood_func_3param_t)(SNPData*, double, double, double);
 typedef double (*likelihood_func_2param_t)(SNPData*, double, double);
 typedef double (*likelihood_func_4param_t)(SNPData*, double, double, double, int);
 
+// ----------------------------------------------------------------------------
+// Genotype uncertainty of Q and K. With genotype likelihoods GL_Q, GL_K and a
+// prior pi of the genotypes, the program uses at a SNP
+//     sum over gQ, gK of w_Q(gQ) w_K(gK) Pr(mixture reads | gQ, gK, f1, f2, H),
+//     w_J(g) = pi(g) GL_J(g) / sum over g' of pi(g') GL_J(g'),
+// i.e. Pr(mixture reads | reads of Q and K, H). It differs from the joint
+// likelihood of all reads by sum pi GL_Q x sum pi GL_K, common to all hypotheses.
+// A called genotype is the case of a single genotype with weight 1, and is
+// computed exactly as without genotype likelihoods.
+// ----------------------------------------------------------------------------
+
+// Log prior of the 10 genotypes of Q or K at a SNP. Uniform: a constant (0 here,
+// as the weights are scaled to sum to 1). Hardy-Weinberg with inbreeding F:
+// pi(aa) = F p_a + (1 - F) p_a^2, pi(ab) = 2 (1 - F) p_a p_b, with the panel
+// frequencies p_a adjusted to (n p_a + 1)/(n + m): n chromosomes in the panel
+// (AN, else --prior-n), m alleles at the SNP (those with frequency > 0 and those
+// in a genotype with a genotype likelihood > 0; m = 2 at a biallelic SNP).
+static void genotype_log_prior(const SNPData *snp, int use_kgl, double lp[10])
+{
+        int in[4] = {0, 0, 0, 0}, m = 0, g, a;
+        double psum = 0.0, p[4];
+        for (g = 0; g < 10; g++) lp[g] = 0.0;
+        if (global_opts.gl_prior_uniform) return;
+        for (a = 0; a < 4; a++) if (snp->AF[a] > 0.0) in[a] = 1;
+        for (g = 0; g < 10; g++) {
+                if ((snp->q_has_gl && snp->qgl[g] > -INFINITY) || (use_kgl && snp->kgl[g] > -INFINITY))
+                        in[GT_A1[g]] = in[GT_A2[g]] = 1;
+        }
+        for (a = 0; a < 4; a++) if (in[a]) { m++; if (snp->AF[a] > 0.0) psum += snp->AF[a]; }
+        double n = snp->prior_n > 0.0 ? snp->prior_n : global_opts.prior_n;
+        for (a = 0; a < 4; a++) {
+                double pa = (psum > 0.0 && snp->AF[a] > 0.0) ? snp->AF[a] / psum : 0.0;
+                p[a] = in[a] ? (n * pa + 1.0) / (n + m) : 0.0;
+        }
+        double F = global_opts.gl_prior_f < 0.0 ? global_opts.theta : global_opts.gl_prior_f;
+        for (g = 0; g < 10; g++) {
+                int a1 = GT_A1[g], a2 = GT_A2[g];
+                double pr = a1 == a2 ? F * p[a1] + (1.0 - F) * p[a1] * p[a1]
+                                     : 2.0 * (1.0 - F) * p[a1] * p[a2];
+                lp[g] = pr > 0.0 ? log(pr) : -INFINITY;
+        }
+}
+
+// Genotypes of one individual with their log weights, prior x GL scaled to sum to 1
+static int genotype_weights(const double *gl, const double *lprior, int has_gl, const int called[2],
+                            int g_out[10], double lw_out[10], int snp_number, const char *who)
+{
+        int n = 0;
+        if (!has_gl) {
+                g_out[0] = genotype_index(called[0], called[1]);
+                lw_out[0] = 0.0;
+                return 1;
+        }
+        for (int g = 0; g < 10; g++)
+                if (gl[g] > -INFINITY && lprior[g] > -INFINITY) { g_out[n] = g; lw_out[n] = gl[g] + lprior[g]; n++; }
+        if (n == 0) {
+                fprintf(stderr, "Error: genotype likelihood x prior of %s is zero for every genotype at SNP %d "
+                        "(in input order)\n", who, snp_number);
+                exit(1);
+        }
+        double tot = log_sum_exp(lw_out, n);
+        for (int i = 0; i < n; i++) lw_out[i] -= tot;
+        return n;
+}
+
+// Pairs (gQ, gK) of a SNP and their log weights
+static void prepare_genotype_pairs(SNPData *snp)
+{
+        int gq[10], gk[10], nq, nk;
+        double wq[10], wk[10];
+        double lp[10];
+        int use_kgl = snp->k_has_gl && !global_opts.no_victim;
+        genotype_log_prior(snp, use_kgl, lp);
+        int num = global_snp_data ? (int)(snp - global_snp_data->snps) + 1 : 0;
+        nq = genotype_weights(snp->qgl, lp, snp->q_has_gl, snp->suspect_genotype, gq, wq, num, "Q");
+        nk = genotype_weights(snp->kgl, lp, use_kgl, snp->victim_genotype, gk, wk, num, "K");
+        if (nq * nk == 1) {
+                // a single genotype each: keep the genotypes as given (v1.0 computation)
+                if (snp->q_has_gl) { snp->suspect_genotype[0] = GT_A1[gq[0]]; snp->suspect_genotype[1] = GT_A2[gq[0]]; }
+                if (use_kgl) { snp->victim_genotype[0] = GT_A1[gk[0]]; snp->victim_genotype[1] = GT_A2[gk[0]]; }
+                snp->npairs = 1;
+                return;
+        }
+        snp->npairs = nq * nk;
+        snp->pair_g = malloc(2 * snp->npairs * sizeof(int));
+        snp->pair_lw = malloc(snp->npairs * sizeof(double));
+        snp->pair_cache = calloc(snp->npairs, sizeof(double *));
+        if (!snp->pair_g || !snp->pair_lw || !snp->pair_cache) {
+                fprintf(stderr, "Error: Failed to allocate genotype pairs\n");
+                exit(1);
+        }
+        for (int i = 0; i < nq; i++)
+                for (int j = 0; j < nk; j++) {
+                        int p = i * nk + j;
+                        snp->pair_g[2 * p] = gq[i];
+                        snp->pair_g[2 * p + 1] = gk[j];
+                        snp->pair_lw[p] = wq[i] + wk[j];
+                }
+        if (snp->cache) { free(snp->cache); snp->cache = NULL; }
+}
+
+// Select pair p: genotypes and cache of the likelihood functions
+static void use_pair(SNPData *snp, int p)
+{
+        snp->suspect_genotype[0] = GT_A1[snp->pair_g[2 * p]];
+        snp->suspect_genotype[1] = GT_A2[snp->pair_g[2 * p]];
+        snp->victim_genotype[0] = GT_A1[snp->pair_g[2 * p + 1]];
+        snp->victim_genotype[1] = GT_A2[snp->pair_g[2 * p + 1]];
+        snp->cache = snp->pair_cache[p];
+}
+
+// Keep the cache built for pair p (built on first use by the likelihood functions)
+static void keep_pair(SNPData *snp, int p)
+{
+        snp->pair_cache[p] = snp->cache;
+        snp->cache = NULL;
+}
+
 // Generic function to sum log-likelihood across all SNPs (for functions with f1, f2, error_adj)
 double sum_log_likelihood_3param(MultiSNPData *data, double f1_val, double f2_val, double error_adj,
                                   likelihood_func_3param_t single_snp_func)
 {
-        double total_log_lik = 0.0;
-        int s;
+        double total_log_lik = 0.0, v[100];
+        int s, p;
         for (s = 0; s < data->numsnps; s++) {
-                if (data->snps[s].numreads == 0) continue;  // skip unpopulated SNP slots
-                total_log_lik += single_snp_func(&data->snps[s], f1_val, f2_val, error_adj);
+                SNPData *snp = &data->snps[s];
+                if (snp->numreads == 0) continue;  // skip unpopulated SNP slots
+                if (snp->npairs == 0) prepare_genotype_pairs(snp);
+                if (snp->npairs == 1) {
+                        total_log_lik += single_snp_func(snp, f1_val, f2_val, error_adj);
+                        continue;
+                }
+                for (p = 0; p < snp->npairs; p++) {
+                        use_pair(snp, p);
+                        v[p] = snp->pair_lw[p] + single_snp_func(snp, f1_val, f2_val, error_adj);
+                        keep_pair(snp, p);
+                }
+                total_log_lik += log_sum_exp(v, snp->npairs);
         }
         return total_log_lik;
 }
@@ -787,11 +947,22 @@ double sum_log_likelihood_3param(MultiSNPData *data, double f1_val, double f2_va
 double sum_log_likelihood_2param(MultiSNPData *data, double f2_val, double error_adj,
                                   likelihood_func_2param_t single_snp_func)
 {
-        double total_log_lik = 0.0;
-        int s;
+        double total_log_lik = 0.0, v[100];
+        int s, p;
         for (s = 0; s < data->numsnps; s++) {
-                if (data->snps[s].numreads == 0) continue;  // skip unpopulated SNP slots
-                total_log_lik += single_snp_func(&data->snps[s], f2_val, error_adj);
+                SNPData *snp = &data->snps[s];
+                if (snp->numreads == 0) continue;  // skip unpopulated SNP slots
+                if (snp->npairs == 0) prepare_genotype_pairs(snp);
+                if (snp->npairs == 1) {
+                        total_log_lik += single_snp_func(snp, f2_val, error_adj);
+                        continue;
+                }
+                for (p = 0; p < snp->npairs; p++) {
+                        use_pair(snp, p);
+                        v[p] = snp->pair_lw[p] + single_snp_func(snp, f2_val, error_adj);
+                        keep_pair(snp, p);
+                }
+                total_log_lik += log_sum_exp(v, snp->npairs);
         }
         return total_log_lik;
 }
@@ -800,11 +971,22 @@ double sum_log_likelihood_2param(MultiSNPData *data, double f2_val, double error
 double sum_log_likelihood_4param(MultiSNPData *data, double f1_val, double f2_val, double error_adj, int cousin_k,
                                   likelihood_func_4param_t single_snp_func)
 {
-        double total_log_lik = 0.0;
-        int s;
+        double total_log_lik = 0.0, v[100];
+        int s, p;
         for (s = 0; s < data->numsnps; s++) {
-                if (data->snps[s].numreads == 0) continue;  // skip unpopulated SNP slots
-                total_log_lik += single_snp_func(&data->snps[s], f1_val, f2_val, error_adj, cousin_k);
+                SNPData *snp = &data->snps[s];
+                if (snp->numreads == 0) continue;  // skip unpopulated SNP slots
+                if (snp->npairs == 0) prepare_genotype_pairs(snp);
+                if (snp->npairs == 1) {
+                        total_log_lik += single_snp_func(snp, f1_val, f2_val, error_adj, cousin_k);
+                        continue;
+                }
+                for (p = 0; p < snp->npairs; p++) {
+                        use_pair(snp, p);
+                        v[p] = snp->pair_lw[p] + single_snp_func(snp, f1_val, f2_val, error_adj, cousin_k);
+                        keep_pair(snp, p);
+                }
+                total_log_lik += log_sum_exp(v, snp->npairs);
         }
         return total_log_lik;
 }
@@ -892,6 +1074,21 @@ double objective_1d_f1(const double params[])
         double f1_opt;
         transform_params_1d(params, &f1_opt);
         return neg_loglik_at(f1_opt, 0.0);
+}
+
+// Objective for 1D optimization of f1 with f2 = 1 - f1 (--no-contamination with K)
+// f1 = 1/(1 + e^-b), f2 = 1 - f1 = 1/(1 + e^b): finite for every b
+static void transform_nocontam(const double params[], double *f1, double *f2)
+{
+        *f1 = 1.0 / (1.0 + exp(-params[0]));
+        *f2 = 1.0 / (1.0 + exp(params[0]));
+}
+
+double objective_1d_nocontam(const double params[])
+{
+        double f1_opt, f2_opt;
+        transform_nocontam(params, &f1_opt, &f2_opt);
+        return neg_loglik_at(f1_opt, f2_opt);
 }
 
 // Unified objective function for 1D optimization (f2 only, for no-suspect)
@@ -1025,6 +1222,39 @@ double nosuspect_loglik_novictim(void)
                                          log_nosuspect_likelihood_single_indiv_contam_single_snp);
 }
 
+// --no-contamination with K: optimize f1 with f2 = 1 - f1. The logit transform
+// puts both ends of [0, 1] at infinity, so the ends are evaluated explicitly:
+// f1 = 0 (all DNA from K; every contributor hypothesis then equals the
+// no-contributor model, so every likelihood ratio stays <= L_0) and f1 = 1
+// (all DNA from Q or the alternative contributor).
+double optimize_f1_nocontam(double *f1_hat, double *f2_hat)
+{
+        double x[1], fmin, best_fmin = INFINITY;
+        double starts[3] = {opt_context->f1_init, 0.05, 0.7};
+        double ends[2] = {0.0, 1.0};
+        int s;
+        for (s = 0; s < 3; s++) {
+                double f1_start = starts[s];
+                if (f1_start <= 0.0) f1_start = 0.01;
+                if (f1_start >= 1.0) f1_start = 0.99;
+                x[0] = log(f1_start / (1.0 - f1_start));
+                nelder_mead(x, 1, 0.5, 1e-10, 5000, objective_1d_nocontam, &fmin);
+                if (fmin < best_fmin) {
+                        best_fmin = fmin;
+                        transform_nocontam(x, f1_hat, f2_hat);
+                }
+        }
+        for (s = 0; s < 2; s++) {
+                fmin = neg_loglik_at(ends[s], 1.0 - ends[s]);
+                if (fmin < best_fmin) {
+                        best_fmin = fmin;
+                        *f1_hat = ends[s];
+                        *f2_hat = 1.0 - ends[s];
+                }
+        }
+        return -best_fmin;
+}
+
 // ============================================================================
 // UNIFIED LIKELIHOOD RATIO FUNCTIONS
 // ============================================================================
@@ -1081,7 +1311,7 @@ double compute_likelihood_ratio(HypothesisType alt_hypothesis,
 // COMMAND-LINE ARGUMENT PARSING
 // ============================================================================
 
-#define DNAMIXTURE_VERSION "1.0"
+#define DNAMIXTURE_VERSION "1.1"
 
 // Likelihood ratios, in the order in which they are reported (bit i of lr_mask)
 enum { LRB_U, LRB_S, LRB_0, LRB_P, LRB_C, N_LRB };
@@ -1141,8 +1371,18 @@ void print_usage(const char *progname)
 "                            the unknown individuals (default: 0)\n"
 "  --no-k                    No known contributor: fraction of DNA from K fixed\n"
 "                            at 0 (genotypes of K in the input are ignored)\n"
+"  --no-contamination        No unknown DNA: fraction of DNA from U fixed at 0\n"
+"                            (f2 = 1 - f1; with --no-k, f1 = 1)\n"
 "  -e, --error-adj <value>   Additional error e: p'(x|nt) = (p(x|nt) + e)/(1 + 4e)\n"
 "                            (default: 0)\n"
+"  --gl-prior <hwe|uniform>  Prior of the genotypes of Q and K where genotype\n"
+"                            likelihoods are used (default: hwe)\n"
+"  --gl-prior-f <value>      Inbreeding coefficient F of the hwe prior\n"
+"                            (default: theta)\n"
+"  --prior-n <value>         Chromosomes n in the panel: the hwe prior uses the\n"
+"                            frequencies (n p + 1)/(n + 2); used unless n is given\n"
+"                            by --an-field or by panel_an in JSON input\n"
+"                            (default: 100)\n"
 "  -f1, -f2 <value>          Starting values of the optimizer for the fractions\n"
 "                            of DNA from Q and K (default: 0.2, 0.5)\n"
 "  -h, --help                Show this message\n\n"
@@ -1151,10 +1391,18 @@ void print_usage(const char *progname)
 "  --mpileup <path>          Reads of the mixture, samtools mpileup output\n"
 "  --panel <path>            Allele-frequency panel VCF\n"
 "  --af-field <name>         INFO field holding the allele frequency (default: AF)\n"
+"  --an-field <name>         INFO field holding the number of chromosomes n behind\n"
+"                            that frequency (e.g. AN), for --gl-prior hwe\n"
+"                            (default: none, n = --prior-n)\n"
 "  --q-vcf <path>            Genotypes of Q\n"
 "  --q-id <id>               Sample of Q in that VCF (default: its only sample)\n"
 "  --k-vcf <path>            Genotypes of K (omit with --no-k)\n"
 "  --k-id <id>               Sample of K in that VCF (default: its only sample)\n"
+"  --q-gl, --k-gl            Use the genotype likelihoods of the VCF of Q / K\n"
+"                            (FORMAT GL, or PL) instead of the called genotypes\n"
+"  --q-bam, --k-bam <path>   Reads of Q / K, instead of their VCF: genotype\n"
+"                            likelihoods computed from base qualities (htslib)\n"
+"  --q-mpileup, --k-mpileup <path>  The same from samtools mpileup output\n"
 "  --window-size <int>       One SNP per window of this size, bp (default: 100000)\n"
 "  --min-maf <value>         Minimum minor allele frequency in the panel\n"
 "                            (default: 0.05)\n"
@@ -1197,9 +1445,16 @@ Options parse_arguments(int argc, char *argv[])
         opts.error_adj = 0.0;
         opts.no_victim = 0;
         opts.theta = 0.0;
+        opts.no_contam = 0;
+        opts.gl_prior_uniform = 0;
+        opts.gl_prior_f = -1.0;          // = theta
+        opts.prior_n = 100.0;
+        opts.an_field = NULL;            // n from --prior-n unless --an-field is given
         opts.bam = opts.mpileup = opts.panel = NULL;
         opts.af_field = "AF";
         opts.suspect_vcf = opts.suspect_id = opts.victim_vcf = opts.victim_id = NULL;
+        opts.q_gl = opts.k_gl = 0;
+        opts.q_bam = opts.q_mpileup = opts.k_bam = opts.k_mpileup = NULL;
         opts.write_json = NULL;
         opts.select_only = 0;
         opts.window_size = 100000;
@@ -1267,6 +1522,8 @@ Options parse_arguments(int argc, char *argv[])
                         }
                 } else if (is_opt(a, "--no-k", "--no-victim", NULL)) {
                         opts.no_victim = 1;
+                } else if (is_opt(a, "--no-contamination", "--no-u", NULL)) {
+                        opts.no_contam = 1;
                 } else if (strcmp(a, "--bam") == 0) {
                         opts.bam = option_value(argc, argv, &i);
                 } else if (strcmp(a, "--mpileup") == 0) {
@@ -1275,6 +1532,28 @@ Options parse_arguments(int argc, char *argv[])
                         opts.panel = option_value(argc, argv, &i);
                 } else if (strcmp(a, "--af-field") == 0) {
                         opts.af_field = option_value(argc, argv, &i);
+                } else if (strcmp(a, "--an-field") == 0) {
+                        opts.an_field = option_value(argc, argv, &i);
+                } else if (strcmp(a, "--gl-prior") == 0) {
+                        char *v = option_value(argc, argv, &i);
+                        if (strcmp(v, "hwe") == 0) opts.gl_prior_uniform = 0;
+                        else if (strcmp(v, "uniform") == 0) opts.gl_prior_uniform = 1;
+                        else {
+                                fprintf(stderr, "Error: --gl-prior must be hwe or uniform\n");
+                                exit(1);
+                        }
+                } else if (strcmp(a, "--gl-prior-f") == 0) {
+                        opts.gl_prior_f = atof(option_value(argc, argv, &i));
+                        if (opts.gl_prior_f < 0.0 || opts.gl_prior_f > 1.0) {
+                                fprintf(stderr, "Error: --gl-prior-f must be in [0, 1]\n");
+                                exit(1);
+                        }
+                } else if (strcmp(a, "--prior-n") == 0) {
+                        opts.prior_n = atof(option_value(argc, argv, &i));
+                        if (!(opts.prior_n > 0.0)) {
+                                fprintf(stderr, "Error: --prior-n must be > 0\n");
+                                exit(1);
+                        }
                 } else if (is_opt(a, "--q-vcf", "--suspect-vcf", NULL)) {
                         opts.suspect_vcf = option_value(argc, argv, &i);
                 } else if (is_opt(a, "--q-id", "--suspect", NULL)) {
@@ -1283,6 +1562,18 @@ Options parse_arguments(int argc, char *argv[])
                         opts.victim_vcf = option_value(argc, argv, &i);
                 } else if (is_opt(a, "--k-id", "--victim", NULL)) {
                         opts.victim_id = option_value(argc, argv, &i);
+                } else if (strcmp(a, "--q-gl") == 0) {
+                        opts.q_gl = 1;
+                } else if (strcmp(a, "--k-gl") == 0) {
+                        opts.k_gl = 1;
+                } else if (strcmp(a, "--q-bam") == 0) {
+                        opts.q_bam = option_value(argc, argv, &i);
+                } else if (strcmp(a, "--q-mpileup") == 0) {
+                        opts.q_mpileup = option_value(argc, argv, &i);
+                } else if (strcmp(a, "--k-bam") == 0) {
+                        opts.k_bam = option_value(argc, argv, &i);
+                } else if (strcmp(a, "--k-mpileup") == 0) {
+                        opts.k_mpileup = option_value(argc, argv, &i);
                 } else if (strcmp(a, "--write-json") == 0) {
                         opts.write_json = option_value(argc, argv, &i);
                 } else if (strcmp(a, "--select-only") == 0) {
@@ -1308,19 +1599,37 @@ Options parse_arguments(int argc, char *argv[])
                 }
         }
 
+        if (opts.gl_prior_uniform && opts.gl_prior_f >= 0.0)
+                fprintf(stderr, "Note: --gl-prior-f is ignored with --gl-prior uniform\n");
+
         // Validate required arguments
         int direct = (opts.bam != NULL) + (opts.mpileup != NULL);
         if (direct > 1 || (direct && opts.infile)) {
                 fprintf(stderr, "Error: use only one of -i/--infile, --bam and --mpileup\n");
                 exit(1);
         }
+        int nq = (opts.suspect_vcf != NULL) + (opts.q_bam != NULL) + (opts.q_mpileup != NULL);
+        int nk = (opts.victim_vcf != NULL) + (opts.k_bam != NULL) + (opts.k_mpileup != NULL);
+        if (!direct && (nq || nk || opts.q_gl || opts.k_gl)) {
+                fprintf(stderr, "Error: --q-vcf/--q-bam/--q-mpileup/--q-gl and the K options need --bam or --mpileup\n");
+                exit(1);
+        }
         if (direct) {
-                if (!opts.panel || !opts.suspect_vcf) {
-                        fprintf(stderr, "Error: --bam/--mpileup need --panel and --q-vcf\n");
+                if (!opts.panel || nq != 1) {
+                        fprintf(stderr, "Error: --bam/--mpileup need --panel and one of --q-vcf, --q-bam, --q-mpileup\n");
                         exit(1);
                 }
-                if (!opts.victim_vcf && !opts.no_victim) {
-                        fprintf(stderr, "Error: no --k-vcf given; add --no-k to analyze without a known contributor\n");
+                if (nk > 1) {
+                        fprintf(stderr, "Error: use only one of --k-vcf, --k-bam, --k-mpileup\n");
+                        exit(1);
+                }
+                if ((opts.q_gl && !opts.suspect_vcf) || (opts.k_gl && !opts.victim_vcf)) {
+                        fprintf(stderr, "Error: --q-gl needs --q-vcf and --k-gl needs --k-vcf\n");
+                        exit(1);
+                }
+                if (!nk && !opts.no_victim) {
+                        fprintf(stderr, "Error: no genotypes of K given (--k-vcf, --k-bam or --k-mpileup); "
+                                "add --no-k to analyze without a known contributor\n");
                         exit(1);
                 }
                 if (opts.window_size < 1 || opts.max_depth < 1 || opts.min_maf < 0.0 || opts.min_maf >= 0.5) {
@@ -1333,6 +1642,11 @@ Options parse_arguments(int argc, char *argv[])
         }
         if (opts.write_json && !direct) {
                 fprintf(stderr, "Error: --write-json needs --bam or --mpileup\n");
+                exit(1);
+        }
+        if (opts.no_contam && opts.no_victim && (opts.lr_mask & (1 << LRB_0))) {
+                fprintf(stderr, "Error: L0 is undefined with both --no-k and --no-contamination "
+                        "(no DNA would remain under the alternative)\n");
                 exit(1);
         }
         if (opts.select_only && !opts.write_json) {
@@ -1370,6 +1684,23 @@ static double fit_hypothesis(HypothesisType h, ContaminantModel m, double *f1, d
 {
         opt_context->model = m;
         opt_context->hypo_type = h;
+        if (global_opts.no_contam) {
+                if (h == HYPO_NOSUSPECT) {         // all DNA from K; no free parameters
+                        *f1 = 0.0;
+                        *f2 = 1.0;
+                        if (m == CONTAM_POPULATION)
+                                return sum_log_likelihood_2param(opt_context->data, 1.0, opt_context->params.error_adj,
+                                                                 log_nosuspect_likelihood_single_snp);
+                        return sum_log_likelihood_2param(opt_context->data, 1.0, opt_context->params.error_adj,
+                                                         log_nosuspect_likelihood_single_indiv_contam_single_snp);
+                }
+                if (global_opts.no_victim) {       // all DNA from Q or the alternative; no free parameters
+                        *f1 = 1.0;
+                        *f2 = 0.0;
+                        return -neg_loglik_at(1.0, 0.0);
+                }
+                return optimize_f1_nocontam(f1, f2);
+        }
         if (h == HYPO_NOSUSPECT) {
                 *f1 = 0.0;
                 if (global_opts.no_victim) {
@@ -1391,6 +1722,7 @@ static void print_row(FILE *fp, const char *hyp, ContaminantModel m, double ll, 
         if (f1_free) snprintf(s1, sizeof s1, "%.6f", f1); else snprintf(s1, sizeof s1, "-");
         if (!global_opts.no_victim) snprintf(s2, sizeof s2, "%.6f", f2); else snprintf(s2, sizeof s2, "-");
         fprintf(fp, "  %-24s %-19s %16.6f %10s %10s\n", hyp,
+                global_opts.no_contam ? "none (no U)" :
                 m == CONTAM_POPULATION ? "population" : "single individual", ll, s1, s2);
 }
 
@@ -1416,7 +1748,12 @@ int calculate_likelihood_ratios(void)
 
         ContaminantModel models[2] = {CONTAM_POPULATION, CONTAM_SINGLE_INDIV};
         int nm = 2;
-        if (global_opts.model_given) {
+        if (global_opts.no_contam) {      // without U the two models for U coincide
+                if (global_opts.model_given)
+                        fprintf(stderr, "Note: -u is ignored with --no-contamination\n");
+                models[0] = CONTAM_POPULATION;
+                nm = 1;
+        } else if (global_opts.model_given) {
                 models[0] = global_opts.contam_model;
                 nm = 1;
         }
@@ -1445,13 +1782,42 @@ int calculate_likelihood_ratios(void)
         const char *src = global_opts.infile ? global_opts.infile
                         : (global_opts.bam ? global_opts.bam : global_opts.mpileup);
         fprintf(outfp, "DNAMIXTURE %s: likelihood ratios for a contribution of DNA from Q\n", DNAMIXTURE_VERSION);
-        fprintf(outfp, "Input: %s (%d SNPs, %ld reads); %s; theta = %g\n\n", src,
+        fprintf(outfp, "Input: %s (%d SNPs, %ld reads); %s; %stheta = %g\n", src,
                 global_snp_data->numsnps, nreads,
                 global_opts.no_victim ? "no K (fraction of DNA from K fixed at 0)" : "K present",
+                global_opts.no_contam ? "no U (fraction of DNA from U fixed at 0); " : "",
                 global_opts.theta);
+        int nqgl = 0, nkgl = 0, n_an = 0;
+        for (int i = 0; i < global_snp_data->numsnps; i++) {
+                SNPData *snp = &global_snp_data->snps[i];
+                if (snp->numreads == 0) continue;
+                int q = snp->q_has_gl, k = snp->k_has_gl && !global_opts.no_victim;
+                nqgl += q;
+                nkgl += k;
+                n_an += (q || k) && snp->prior_n > 0.0;
+        }
+        if (nqgl || nkgl) {
+                fprintf(outfp, "Genotype likelihoods used for Q at %d SNPs and for K at %d SNPs; called genotypes elsewhere\n",
+                        nqgl, nkgl);
+                if (global_opts.gl_prior_uniform)
+                        fprintf(outfp, "Genotype prior: uniform\n");
+                else if (n_an == 0)
+                        fprintf(outfp, "Genotype prior: Hardy-Weinberg, F = %g; panel frequencies p as "
+                                "(n p + 1)/(n + 2) at a biallelic SNP, n = %g\n",
+                                global_opts.gl_prior_f < 0.0 ? global_opts.theta : global_opts.gl_prior_f,
+                                global_opts.prior_n);
+                else
+                        fprintf(outfp, "Genotype prior: Hardy-Weinberg, F = %g; panel frequencies p as "
+                                "(n p + 1)/(n + 2) at a biallelic SNP, n from the panel at %d SNPs, else n = %g\n",
+                                global_opts.gl_prior_f < 0.0 ? global_opts.theta : global_opts.gl_prior_f,
+                                n_an, global_opts.prior_n);
+        }
+        fprintf(outfp, "\n");
 
         // Summary
-        if (nm == 2)
+        if (global_opts.no_contam)
+                fprintf(outfp, "Natural-log likelihood ratios, no unknown DNA:\n");
+        else if (nm == 2)
                 fprintf(outfp, "Natural-log likelihood ratios, each profiled over the model for U:\n");
         else
                 fprintf(outfp, "Natural-log likelihood ratios, %s model for U:\n",
@@ -1466,8 +1832,12 @@ int calculate_likelihood_ratios(void)
         fprintf(outfp, "Positive values favor a contribution from Q.\n\n");
 
         // Details
-        fprintf(outfp, "Details. f1: fraction of DNA from Q or the alternative contributor; f2: from K;\n"
-                       "1 - f1 - f2: from U.\n");
+        if (global_opts.no_contam)
+                fprintf(outfp, "Details. f1: fraction of DNA from Q or the alternative contributor; f2: from K;\n"
+                               "no DNA from U (f2 = 1 - f1).\n");
+        else
+                fprintf(outfp, "Details. f1: fraction of DNA from Q or the alternative contributor; f2: from K;\n"
+                               "1 - f1 - f2: from U.\n");
         fprintf(outfp, "  %-24s %-19s %16s %10s %10s\n", "Hypothesis", "Model for U", "log likelihood", "f1", "f2");
         for (int j = 0; j < nm; j++)
                 print_row(outfp, "Q contributed", models[j], llq[j], f1q[j], f2q[j], 1);

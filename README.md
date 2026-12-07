@@ -29,7 +29,7 @@ Under every hypothesis the mixture has at most three components:
 - K, with fraction f2;
 - U, with the remaining fraction 1 − f1 − f2.
 
-Without a known contributor (`--no-k`), f2 is fixed at 0. The fractions are estimated by maximum likelihood separately under each hypothesis.
+Without a known contributor (`--no-k`), f2 is fixed at 0. Without unknown DNA (`--no-contamination`), the fraction from U is fixed at 0, so f2 = 1 − f1 (and f1 = 1 with `--no-k`; L<sub>0</sub> is then undefined). The fractions are estimated by maximum likelihood separately under each hypothesis.
 
 U is modeled in two ways:
 - as a population component, in which reads from U are drawn independently from the population allele frequencies, representing many contributors;
@@ -52,7 +52,7 @@ Without `-l`, the program reports L<sub>U</sub> and L<sub>S</sub>, the two likel
 Output of `./DNAMIXTURE -i example/contributor.json`:
 
 ```
-DNAMIXTURE 1.0: likelihood ratios for a contribution of DNA from Q
+DNAMIXTURE 1.1: likelihood ratios for a contribution of DNA from Q
 Input: example/contributor.json (663 SNPs, 6624 reads); K present; theta = 0
 
 Natural-log likelihood ratios, each profiled over the model for U:
@@ -96,6 +96,9 @@ More examples:
 ./DNAMIXTURE -i input.json -u population           # population model for U only
 ./DNAMIXTURE -i input.json --no-k                  # no known contributor
 ./DNAMIXTURE -i input.json -e 0.001                # with additional sequencing error
+./DNAMIXTURE -i input.json --no-contamination      # no unknown DNA
+./DNAMIXTURE --bam mix.bam --panel panel.vcf.gz \
+    --q-bam Q.bam --k-vcf K.vcf.gz --k-gl          # genotype likelihoods for Q and K
 ```
 
 ### Options
@@ -109,6 +112,10 @@ More examples:
 | `-k, --cousin-k <int>` | Degree k of the cousin for `LC` | 1 |
 | `-t, --theta <value>` | Balding–Nichols coancestry coefficient θ between Q and the unknown individuals, 0 ≤ θ < 1 | 0 |
 | `--no-k` | No known contributor: f2 fixed at 0, genotypes of K ignored | |
+| `--no-contamination` | No unknown DNA: fraction from U fixed at 0 (one model for U is then irrelevant and one row per hypothesis is printed) | |
+| `--gl-prior <hwe\|uniform>` | Prior of the genotypes of Q and K where genotype likelihoods are used (see below) | hwe |
+| `--gl-prior-f <value>` | Inbreeding coefficient F of the `hwe` prior | θ (`-t`) |
+| `--prior-n <value>` | Number of chromosomes n behind the panel frequencies, for the `hwe` prior (unless `--an-field` or JSON `panel_an` gives it) | 100 |
 | `-e, --error-adj <value>` | Additional error e, p'(x\|nt) = (p(x\|nt) + e)/(1 + 4e) | 0 |
 | `-f1 <value>`, `-f2 <value>` | Starting values of the optimizer | 0.2, 0.5 |
 | `-h, --help` | Usage message | |
@@ -121,8 +128,12 @@ Direct input, instead of `-i`:
 | `--mpileup <file>` | Reads of the mixture, `samtools mpileup` output | |
 | `--panel <file>` | Allele-frequency panel VCF | |
 | `--af-field <name>` | INFO field with the allele frequency | AF |
+| `--an-field <name>` | INFO field with the number of chromosomes behind that frequency (e.g. `AN`), for the `hwe` prior | none: `--prior-n` |
 | `--q-vcf <file>`, `--q-id <id>` | Genotypes of Q, and the sample in that VCF | its only sample |
 | `--k-vcf <file>`, `--k-id <id>` | Genotypes of K, and the sample in that VCF | its only sample |
+| `--q-gl`, `--k-gl` | Use the genotype likelihoods (FORMAT `GL`, else `PL`) of the VCF of Q / K instead of the called genotypes | |
+| `--q-bam`, `--k-bam <file>` | Reads of Q / K instead of a VCF; genotype likelihoods computed from them (htslib build only) | |
+| `--q-mpileup`, `--k-mpileup <file>` | The same from `samtools mpileup` output | |
 | `--window-size <int>` | Window size (bp); one SNP per window | 100000 |
 | `--min-maf <value>` | Panel sites with minor allele frequency > value are eligible | 0.05 |
 | `--min-bq <int>`, `--min-mq <int>` | Minimum base and mapping quality | 13, 30 |
@@ -169,14 +180,28 @@ samtools mpileup -B -q 30 -Q 13 -d 8000 mixture.bam > mixture.pileup
 
 - `position_reads`: one entry per SNP, with the reads as [base, Phred base quality], the genotype of Q (`q_gt`) and the genotype of K (`k_gt`, not needed with `--no-k`).
 - `population_freqs`: the panel allele frequencies at each SNP.
+- Optionally `q_gl` / `k_gl` instead of `q_gt` / `k_gt`: genotype likelihoods, log<sub>10</sub> Pr(reads of the individual | genotype), for example `"q_gl": {"GG": -0.08, "GA": -5.47, "AA": -44.6}`. Genotypes not listed have likelihood 0. If both are given, the likelihoods are used. Optionally `panel_an`: the number of chromosomes behind the panel frequencies, for the genotype prior (else `--prior-n`).
 
 SNPs without reads, genotypes or allele frequencies are skipped with a warning.
+
+### Genotype likelihoods for Q and K
+
+If the genotypes of Q or K are uncertain (for example from low-coverage sequencing), genotype likelihoods can be used instead of called genotypes. They can come from:
+- a VCF with FORMAT `GL` or `PL`: `--q-vcf Q.vcf --q-gl` (and `--k-vcf K.vcf --k-gl`);
+- the individual's own reads: `--q-bam` / `--k-bam` or `--q-mpileup` / `--k-mpileup` (computed from base qualities; sites without reads of the individual are skipped);
+- a JSON input with `q_gl` / `k_gl`.
+
+The genotypes then need a prior, set with `--gl-prior`:
+- `hwe` (default): Hardy–Weinberg proportions at the panel frequencies, with inbreeding coefficient `--gl-prior-f` (default θ). The frequencies are adjusted to (n p + 1)/(n + 2) at a biallelic SNP, where n is the number of chromosomes in the panel: `--prior-n` (default 100), or per site from a panel INFO field given with `--an-field` (e.g. `AN`; it must count the same samples as the frequency field).
+- `uniform`: all genotypes equally likely.
+
+`-e` also applies to the reads of Q and K. Called genotypes give the same results as without genotype likelihoods.
 
 ## Using the program correctly
 
 - **Reference panel.** The allele frequencies should represent the ancestry of Q.
 - **SNPs.** The likelihood treats SNPs as independent. Use approximately independent SNPs, for example one SNP per 100 kb as the direct input does by default.
-- **Genotypes of Q and K.** These are assumed to be known without error. Use genotypes from reliable, high-coverage data.
+- **Genotypes of Q and K.** Called genotypes are assumed to be known without error. Use genotypes from reliable, high-coverage data, or genotype likelihoods when they are uncertain.
 - **Base qualities.** Read errors are modeled from the base qualities, so these should be calibrated. Remove PCR duplicates before analysis. `-e` shows how the results change if errors are more frequent than the base qualities state.
 - **Reference build.** The reads, the panel and the genotype VCFs must use the same reference build and the same contig names. With a BAM file, the direct input stops if contig lengths in the BAM and the panel differ.
 
@@ -188,7 +213,7 @@ SNPs without reads, genotypes or allele frequencies are skipped with a warning.
 - `neldermead.c/.h`: the optimizer.
 - `example/`: the example inputs, their expected output and the test script.
 
-The workflow that reproduces the manuscript's simulations, analyses and figures is in [`reproduce/`](reproduce/README.md). It uses DNAMIXTURE at commit `940788e`, the version the results were computed with.
+The workflow that reproduces the manuscript's simulations, analyses and figures is in [`reproduce/`](reproduce/README.md). It uses DNAMIXTURE at commit `940788e`, the version the results were computed with. Version 1.1 adds `--no-contamination` and genotype likelihoods for Q and K; these are not part of the manuscript.
 
 ## Citation
 

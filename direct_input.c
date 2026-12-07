@@ -109,9 +109,45 @@ typedef struct {
         long pos;            // 1-based
         char ref, alt;
         double af;           // panel AF (single precision, as stored in VCF)
+        double an;           // chromosomes behind the AF (INFO --an-field), 0 = not given
         int sgt[2], vgt[2];  // genotypes as nucleotide indices, -1 = missing
         int s_seen, v_seen;  // first VCF record at this position handled
+        double sgl[3], vgl[3];   // genotype likelihoods (natural log) of ref/ref, ref/alt, alt/alt
+        int s_hasgl, v_hasgl;    // GLs set (from a VCF or from the individual's reads)
 } Site;
+
+// Q (which = 0) or K (which = 1) has a genotype or genotype likelihoods at the site
+static int site_has(const Site *s, int which)
+{
+        return which ? (s->vgt[0] >= 0 || s->v_hasgl) : (s->sgt[0] >= 0 || s->s_hasgl);
+}
+
+// Genotype likelihoods of a VCF record: gl[] holds log10 values in VCF order
+// (genotype j/k, j <= k, at k(k+1)/2 + j) for the record's alleles. The panel's
+// alt allele may be represented by a symbolic <*> or <NON_REF> allele (gVCF-style
+// records at sites where the individual shows no alt allele). Returns 0 if the
+// record cannot give the three genotypes of the panel's alleles.
+static int site_set_gl(Site *s, int which, char **alleles, int na, const double *gl, int ngl)
+{
+        int ir = -1, ia = -1, isym = -1;
+        for (int i = 0; i < na; i++) {
+                const char *a = alleles[i];
+                if (strlen(a) == 1 && a[0] == s->ref && ir < 0) ir = i;
+                else if (strlen(a) == 1 && a[0] == s->alt && ia < 0) ia = i;
+                else if (strcmp(a, "<*>") == 0 || strcmp(a, "<NON_REF>") == 0) isym = i;
+        }
+        if (ia < 0) ia = isym;
+        if (ir < 0 || ia < 0) return 0;
+        int lo = ir < ia ? ir : ia, hi = ir < ia ? ia : ir;
+        int idx[3] = {ir * (ir + 1) / 2 + ir, hi * (hi + 1) / 2 + lo, ia * (ia + 1) / 2 + ia};
+        double *d = which ? s->vgl : s->sgl;
+        for (int g = 0; g < 3; g++) {
+                if (idx[g] >= ngl || isnan(gl[idx[g]])) return 0;
+                d[g] = gl[idx[g]] * log(10.0);
+        }
+        if (which) s->v_hasgl = 1; else s->s_hasgl = 1;
+        return 1;
+}
 
 typedef struct {
         Site *s;
@@ -202,7 +238,7 @@ static void flush_window(void)
 
 // One panel record; allowed[] marks contigs shared with the reads
 static void panel_record(int contig, const int *allowed, long pos, const char *ref,
-                         const char *alt, int n_alt, int af_found, double af)
+                         const char *alt, int n_alt, int af_found, double af, double an)
 {
         if (!allowed[contig]) return;
         if (contig == win_contig && pos < last_pos)
@@ -226,6 +262,7 @@ static void panel_record(int contig, const int *allowed, long pos, const char *r
         s.ref = ref[0];
         s.alt = alt[0];
         s.af = af;
+        s.an = an > 0.0 ? an : 0.0;
         s.sgt[0] = s.sgt[1] = s.vgt[0] = s.vgt[1] = -1;
         sites_push(&window, s);
 }
@@ -336,7 +373,9 @@ static void text_select_sites(const char *path, const int *allowed)
                 for (char *q = alt; *q; q++) if (*q == ',') n_alt++;
                 double af = 0.0;
                 int found = info_float(info, global_opts.af_field, &af);
-                panel_record(c, allowed, atol(pos), ref, alt, n_alt, found, af);
+                double an = 0.0;
+                if (global_opts.an_field && !info_float(info, global_opts.an_field, &an)) an = 0.0;
+                panel_record(c, allowed, atol(pos), ref, alt, n_alt, found, af, an);
         }
         flush_window();
         free(line);
@@ -345,7 +384,7 @@ static void text_select_sites(const char *path, const int *allowed)
 
 // Genotypes of one sample at the selected sites (first record per position)
 static void text_genotypes(const char *path, const char *sample, const char *label,
-                           SiteMap *maps[], SiteList *lists[], int nmaps, int which)
+                           SiteMap *maps[], SiteList *lists[], int nmaps, int which, int use_gl)
 {
         FILE *fp = open_text(path);
         char *line = NULL;
@@ -418,7 +457,7 @@ static void text_genotypes(const char *path, const char *sample, const char *lab
                         while ((a = next_field(&q, ',')) != NULL && na < 64) alleles[na++] = a;
                 }
                 int ok = 1;
-                for (int i = 0; i < na; i++) {
+                for (int i = 0; i < na && !use_gl; i++) {
                         if (strlen(alleles[i]) != 1 || (alleles[i][0] != s->ref && alleles[i][0] != s->alt)) ok = 0;
                 }
                 if (!ok) {
@@ -426,17 +465,38 @@ static void text_genotypes(const char *path, const char *sample, const char *lab
                         continue;
                 }
 
-                int gt_idx = -1, k = 0;
+                int gt_idx = -1, gl_idx = -1, pl_idx = -1, k = 0;
                 char *f;
                 char *fp2 = format;
                 while ((f = next_field(&fp2, ':')) != NULL) {
                         if (strcmp(f, "GT") == 0) gt_idx = k;
+                        if (strcmp(f, "GL") == 0) gl_idx = k;
+                        if (strcmp(f, "PL") == 0) pl_idx = k;
                         k++;
                 }
-                if (gt_idx < 0) continue;
                 char *sv = NULL;
                 for (int i = 0; i <= col; i++) sv = next_field(&p, '\t');
                 if (!sv) continue;
+                if (use_gl) {   // GL (log10), else PL (phred-scaled)
+                        int fi = gl_idx >= 0 ? gl_idx : pl_idx;
+                        if (fi < 0) continue;
+                        char *v = NULL;
+                        for (int i = 0; i <= fi; i++) v = next_field(&sv, ':');
+                        if (!v) continue;
+                        double gl[64];
+                        int ngl = 0;
+                        char *x;
+                        while ((x = next_field(&v, ',')) != NULL && ngl < 64) {
+                                char *end;
+                                double val = strtod(x, &end);
+                                if (end == x) val = NAN;               // '.' = missing
+                                gl[ngl++] = gl_idx >= 0 ? val : -val / 10.0;
+                        }
+                        for (int m = 0; m < nmaps; m++)
+                                if (hit[m] && !site_set_gl(hit[m], which, alleles, na, gl, ngl)) mismatched++;
+                        continue;
+                }
+                if (gt_idx < 0) continue;
                 char *gt = NULL;
                 for (int i = 0; i <= gt_idx; i++) gt = next_field(&sv, ':');
                 if (!gt) continue;
@@ -466,7 +526,8 @@ static void text_genotypes(const char *path, const char *sample, const char *lab
                         g[1] = g1;
                 }
         }
-        if (mismatched) fprintf(stderr, "%s: skipped %d sites whose alleles disagree with the panel\n", label, mismatched);
+        if (mismatched) fprintf(stderr, "%s: skipped %d sites whose alleles disagree with the panel%s\n", label, mismatched,
+                                use_gl ? " or that lack genotype likelihoods for the panel's alleles" : "");
         free(line);
         fclose(fp);
 }
@@ -500,7 +561,8 @@ static void hts_select_sites(htsFile *fp, bcf_hdr_t *hdr, const int *allowed)
 {
         bcf1_t *rec = bcf_init();
         float *dst = NULL;
-        int ndst = 0;
+        int ndst = 0, nian = 0;
+        int32_t *ian = NULL;
         while (bcf_read(fp, hdr, rec) == 0) {
                 bcf_unpack(rec, BCF_UN_STR | BCF_UN_INFO);
                 int c = names_find(&panel_contigs, bcf_seqname(hdr, rec));
@@ -512,17 +574,27 @@ static void hts_select_sites(htsFile *fp, bcf_hdr_t *hdr, const int *allowed)
                         af = (double)dst[0];
                         found = 1;
                 }
+                double an = 0.0;
+                if (global_opts.an_field) {
+                        if (bcf_get_info_int32(hdr, rec, global_opts.an_field, &ian, &nian) > 0
+                            && ian[0] != bcf_int32_missing)
+                                an = ian[0];
+                        else if (bcf_get_info_float(hdr, rec, global_opts.an_field, &dst, &ndst) > 0
+                                 && !bcf_float_is_missing(dst[0]))
+                                an = dst[0];
+                }
                 const char *alt = rec->n_allele > 1 ? rec->d.allele[1] : ".";
                 panel_record(c, allowed, (long)rec->pos + 1, rec->d.allele[0], alt,
-                             rec->n_allele - 1, found, af);
+                             rec->n_allele - 1, found, af, an);
         }
         flush_window();
         free(dst);
+        free(ian);
         bcf_destroy(rec);
 }
 
 static void hts_genotypes(const char *path, const char *sample, const char *label,
-                          SiteMap *maps[], SiteList *lists[], int nmaps, int which)
+                          SiteMap *maps[], SiteList *lists[], int nmaps, int which, int use_gl)
 {
         htsFile *fp = hts_open(path, "r");
         if (!fp) die("cannot open", path);
@@ -544,8 +616,9 @@ static void hts_genotypes(const char *path, const char *sample, const char *labe
                 }
         }
         bcf1_t *rec = bcf_init();
-        int32_t *gt = NULL;
-        int ngt = 0, mismatched = 0;
+        int32_t *gt = NULL, *pl = NULL;
+        float *glf = NULL;
+        int ngt = 0, mismatched = 0, nglf = 0, npl = 0;
         while (bcf_read(fp, hdr, rec) == 0) {
                 int c = names_find(&panel_contigs, bcf_seqname(hdr, rec));
                 long pos = (long)rec->pos + 1;
@@ -566,6 +639,30 @@ static void hts_genotypes(const char *path, const char *sample, const char *labe
                 Site *s = hit[0] ? hit[0] : hit[1];
 
                 bcf_unpack(rec, BCF_UN_ALL);
+                if (use_gl) {   // GL (log10), else PL (phred-scaled)
+                        double gl[64];
+                        int ngl = 0, n;
+                        if ((n = bcf_get_format_float(hdr, rec, "GL", &glf, &nglf)) > 0) {
+                                int per = n / ns;
+                                for (int i = 0; i < per && ngl < 64; i++) {
+                                        float v = glf[col * per + i];
+                                        if (bcf_float_is_vector_end(v)) break;
+                                        gl[ngl++] = bcf_float_is_missing(v) ? NAN : (double)v;
+                                }
+                        } else if ((n = bcf_get_format_int32(hdr, rec, "PL", &pl, &npl)) > 0) {
+                                int per = n / ns;
+                                for (int i = 0; i < per && ngl < 64; i++) {
+                                        int32_t v = pl[col * per + i];
+                                        if (v == bcf_int32_vector_end) break;
+                                        gl[ngl++] = v == bcf_int32_missing ? NAN : -v / 10.0;
+                                }
+                        } else {
+                                continue;
+                        }
+                        for (int m = 0; m < nmaps; m++)
+                                if (hit[m] && !site_set_gl(hit[m], which, rec->d.allele, rec->n_allele, gl, ngl)) mismatched++;
+                        continue;
+                }
                 int ok = 1;
                 for (int i = 0; i < rec->n_allele; i++) {
                         const char *a = rec->d.allele[i];
@@ -595,8 +692,11 @@ static void hts_genotypes(const char *path, const char *sample, const char *labe
                         gg[1] = g1;
                 }
         }
-        if (mismatched) fprintf(stderr, "%s: skipped %d sites whose alleles disagree with the panel\n", label, mismatched);
+        if (mismatched) fprintf(stderr, "%s: skipped %d sites whose alleles disagree with the panel%s\n", label, mismatched,
+                                use_gl ? " or that lack genotype likelihoods for the panel's alleles" : "");
         free(gt);
+        free(glf);
+        free(pl);
         bcf_destroy(rec);
         bcf_hdr_destroy(hdr);
         hts_close(fp);
@@ -742,7 +842,9 @@ static int decode_pileup(const char *b, const char *q, char ref, char **bases_ou
         return n;
 }
 
-static void text_pileup(const char *path, SiteMap *usable)
+typedef void (*site_reads_cb)(int site, char *bases, int *quals, int n);
+
+static void text_pileup(const char *path, SiteMap *usable, site_reads_cb cb)
 {
         FILE *fp = open_text(path);
         char *line = NULL;
@@ -760,7 +862,7 @@ static void text_pileup(const char *path, SiteMap *usable)
                 char *bases;
                 int *quals;
                 int n = decode_pileup(f[4], f[5], analysis.s[i].ref, &bases, &quals);
-                add_site_reads(i, bases, quals, n);
+                cb(i, bases, quals, n);
         }
         free(line);
         fclose(fp);
@@ -800,7 +902,7 @@ static void bam_open_contigs(const char *path, NameList *out)
         sam_close(fp);
 }
 
-static void bam_pileup(const char *path, SiteMap *usable)
+static void bam_pileup(const char *path, SiteMap *usable, site_reads_cb cb)
 {
         PlpAux aux;
         aux.fp = sam_open(path, "r");
@@ -834,7 +936,7 @@ static void bam_pileup(const char *path, SiteMap *usable)
                         quals[n] = q > 93 ? 93 : q;   // mpileup prints qualities up to 93
                         n++;
                 }
-                add_site_reads(i, bases, quals, n);
+                cb(i, bases, quals, n);
         }
         bam_mplp_destroy(iter);
         free(tid2contig);
@@ -842,6 +944,50 @@ static void bam_pileup(const char *path, SiteMap *usable)
         sam_close(aux.fp);
 }
 #endif
+
+// ============================================================================
+// Genotype likelihoods of Q or K from their own reads
+// ============================================================================
+
+extern double read_likelihood_given_genotype_q(Read read, int genotype[2], double error_adj);
+static int gl_which;                 // 0 = Q, 1 = K
+
+// GL(a1 a2) = prod over reads of [p(b | a1) + p(b | a2)] / 2, the read model of the
+// mixture (base qualities, -e); all reads that pass the filters are used
+static void add_gl_reads(int site, char *bases, int *quals, int n)
+{
+        if (n > 0) {
+                Site *s = &analysis.s[site];
+                int r = nuc_index(s->ref), a = nuc_index(s->alt);
+                int g[3][2] = {{r, r}, {r, a}, {a, a}};
+                double *d = gl_which ? s->vgl : s->sgl;
+                for (int k = 0; k < 3; k++) {
+                        d[k] = 0.0;
+                        for (int j = 0; j < n; j++) {
+                                Read rd = {bases[j], (double)quals[j]};
+                                d[k] += log(read_likelihood_given_genotype_q(rd, g[k], global_opts.error_adj));
+                        }
+                }
+                if (gl_which) s->v_hasgl = 1; else s->s_hasgl = 1;
+        }
+        free(bases);
+        free(quals);
+}
+
+static void reads_gl(const char *bam, const char *mpileup, SiteMap *map, int which, const char *label)
+{
+        long n = 0;
+        gl_which = which;
+#ifdef HAVE_HTSLIB
+        if (bam) bam_pileup(bam, map, add_gl_reads);
+        else text_pileup(mpileup, map, add_gl_reads);
+#else
+        if (bam) die("--q-bam/--k-bam need a build with htslib; use --q-mpileup/--k-mpileup", NULL);
+        text_pileup(mpileup, map, add_gl_reads);
+#endif
+        for (int i = 0; i < analysis.n; i++) n += which ? analysis.s[i].v_hasgl : analysis.s[i].s_hasgl;
+        fprintf(stderr, "%s: genotype likelihoods from reads at %ld candidate sites\n", label, n);
+}
 
 // ============================================================================
 // Assembly into the program's data structures
@@ -918,21 +1064,24 @@ int load_direct_input(void)
         map_build(&amap, &analysis);
         SiteMap *maps[1] = {&amap};
         SiteList *lists[1] = {&analysis};
+        int has_k = o->victim_vcf || o->k_bam || o->k_mpileup;
 #ifdef HAVE_HTSLIB
-        hts_genotypes(o->suspect_vcf, o->suspect_id, "Q", maps, lists, 1, 0);
-        if (o->victim_vcf) hts_genotypes(o->victim_vcf, o->victim_id, "K", maps, lists, 1, 1);
+        if (o->suspect_vcf) hts_genotypes(o->suspect_vcf, o->suspect_id, "Q", maps, lists, 1, 0, o->q_gl);
+        if (o->victim_vcf) hts_genotypes(o->victim_vcf, o->victim_id, "K", maps, lists, 1, 1, o->k_gl);
 #else
-        text_genotypes(o->suspect_vcf, o->suspect_id, "Q", maps, lists, 1, 0);
-        if (o->victim_vcf) text_genotypes(o->victim_vcf, o->victim_id, "K", maps, lists, 1, 1);
+        if (o->suspect_vcf) text_genotypes(o->suspect_vcf, o->suspect_id, "Q", maps, lists, 1, 0, o->q_gl);
+        if (o->victim_vcf) text_genotypes(o->victim_vcf, o->victim_id, "K", maps, lists, 1, 1, o->k_gl);
 #endif
-        if (!o->victim_vcf) fprintf(stderr, "No VCF for K supplied: analyzing without K (--no-k)\n");
+        if (o->q_bam || o->q_mpileup) reads_gl(o->q_bam, o->q_mpileup, &amap, 0, "Q");
+        if (o->k_bam || o->k_mpileup) reads_gl(o->k_bam, o->k_mpileup, &amap, 1, "K");
+        if (!has_k) fprintf(stderr, "No genotypes of K supplied: analyzing without K (--no-k)\n");
 
         // reads at candidate sites with the required genotypes
         SiteList usable_list = {0};
         int *usable_idx = NULL;
         for (int i = 0; i < analysis.n; i++) {
-                if (analysis.s[i].sgt[0] < 0) continue;
-                if (o->victim_vcf && analysis.s[i].vgt[0] < 0) continue;
+                if (!site_has(&analysis.s[i], 0)) continue;
+                if (has_k && !site_has(&analysis.s[i], 1)) continue;
                 sites_push(&usable_list, analysis.s[i]);
                 usable_idx = xrealloc(usable_idx, usable_list.n * sizeof(int));
                 usable_idx[usable_list.n - 1] = i;
@@ -943,10 +1092,10 @@ int load_direct_input(void)
         for (size_t h = 0; h < umap.cap; h++)
                 if (umap.vals[h] >= 0) umap.vals[h] = usable_idx[umap.vals[h]];
 #ifdef HAVE_HTSLIB
-        if (o->bam) bam_pileup(o->bam, &umap);
-        else text_pileup(o->mpileup, &umap);
+        if (o->bam) bam_pileup(o->bam, &umap, add_site_reads);
+        else text_pileup(o->mpileup, &umap, add_site_reads);
 #else
-        text_pileup(o->mpileup, &umap);
+        text_pileup(o->mpileup, &umap, add_site_reads);
 #endif
         commit_pending();
         fprintf(stderr, "Reads cover %ld of %d usable sites; %d windows have a covered site\n",
@@ -962,7 +1111,7 @@ int load_direct_input(void)
         out_reads = malloc((n_site_reads + 1) * sizeof(int));
         for (int i = 0; i < n_site_reads; i++) {
                 Site *s = &analysis.s[site_reads[i].site];
-                if (o->victim_vcf && s->vgt[0] < 0) continue;
+                if (has_k && !site_has(s, 1)) continue;
                 out_sites[n_out] = site_reads[i].site;
                 out_reads[n_out] = i;
                 n_out++;
@@ -975,11 +1124,25 @@ int load_direct_input(void)
                 SNPData *snp = &global_snp_data->snps[k];
                 double af[4];
                 allocate_snp_reads(snp, r->n);
-                set_snp_genotypes(snp, o->victim_vcf ? s->vgt[0] : 0, o->victim_vcf ? s->vgt[1] : 0,
-                                  s->sgt[0], s->sgt[1]);
+                // with genotype likelihoods the genotype is a placeholder (ref/ref)
+                int rf = nuc_index(s->ref), al = nuc_index(s->alt);
+                int q0 = s->s_hasgl ? rf : s->sgt[0], q1 = s->s_hasgl ? rf : s->sgt[1];
+                int k0 = !has_k ? 0 : s->v_hasgl ? rf : s->vgt[0], k1 = !has_k ? 0 : s->v_hasgl ? rf : s->vgt[1];
+                set_snp_genotypes(snp, k0, k1, q0, q1);
+                for (int w = 0; w < 2; w++) {
+                        if (!(w ? s->v_hasgl : s->s_hasgl) || (w && !has_k)) continue;
+                        const double *g3 = w ? s->vgl : s->sgl;
+                        double gl10[10];
+                        for (int g = 0; g < 10; g++) gl10[g] = -INFINITY;
+                        gl10[genotype_index(rf, rf)] = g3[0];
+                        gl10[genotype_index(rf, al)] = g3[1];
+                        gl10[genotype_index(al, al)] = g3[2];
+                        set_snp_gl(snp, w, gl10);
+                }
                 for (int j = 0; j < r->n; j++) set_snp_read(snp, j, r->bases[j], (double)r->quals[j]);
                 normalised_freqs(s, af);
                 set_snp_af(snp, af);
+                snp->prior_n = s->an;
         }
 
         fprintf(stderr, "Loaded %d analysis sites\n", n_out);
@@ -1015,9 +1178,22 @@ void write_json_input(const char *path)
                 for (int j = 0; j < snp->numreads; j++)
                         fprintf(fp, "%s[\"%c\", %d]", j ? ", " : "", NUC_CHARS[snp->reads[j].nucleotide],
                                 (int)snp->reads[j].quality);
-                fprintf(fp, "], \"q_gt\": [\"%c\", \"%c\"]", NUC_CHARS[s->sgt[0]], NUC_CHARS[s->sgt[1]]);
-                if (global_opts.victim_vcf)
-                        fprintf(fp, ", \"k_gt\": [\"%c\", \"%c\"]", NUC_CHARS[s->vgt[0]], NUC_CHARS[s->vgt[1]]);
+                fprintf(fp, "]");
+                for (int w = 0; w < 2; w++) {
+                        if (w && !(global_opts.victim_vcf || global_opts.k_bam || global_opts.k_mpileup)) continue;
+                        int hasgl = w ? s->v_hasgl : s->s_hasgl;
+                        const int *gt = w ? s->vgt : s->sgt;
+                        const double *g3 = w ? s->vgl : s->sgl;
+                        if (!hasgl) {
+                                fprintf(fp, ", \"%c_gt\": [\"%c\", \"%c\"]", w ? 'k' : 'q', NUC_CHARS[gt[0]], NUC_CHARS[gt[1]]);
+                                continue;
+                        }
+                        // log10 genotype likelihoods
+                        fprintf(fp, ", \"%c_gl\": {\"%c%c\": %.17g, \"%c%c\": %.17g, \"%c%c\": %.17g}", w ? 'k' : 'q',
+                                s->ref, s->ref, g3[0] / log(10.0), s->ref, s->alt, g3[1] / log(10.0),
+                                s->alt, s->alt, g3[2] / log(10.0));
+                }
+                if (s->an > 0.0) fprintf(fp, ", \"panel_an\": %.17g", s->an);
                 fprintf(fp, "}");
         }
         fprintf(fp, "}, \"population_freqs\": {");
