@@ -2,7 +2,6 @@
 *
 !.gitignore
 !README.md
-!_config.yml
 !LICENSE
 !Makefile
 !dnamixture.c
@@ -12,6 +11,10 @@
 !neldermead.h
 !direct_input.c
 !direct_input.h
+# Website
+!docs/
+!docs/index.html
+!docs/.nojekyll
 # Example and test
 !example/
 !example/*.json

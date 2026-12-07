@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNAMIXTURE</title>
+<meta name="description" content="DNAMIXTURE: likelihood ratios for whether a person contributed DNA to a mixture, from shotgun sequencing data.">
+<style>
+  body { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; line-height: 1.6;
+         color: #222; background: #fff; max-width: 46rem; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+  h1 { font-size: 2.2rem; margin: 0.5rem 0 0.25rem; }
+  .tagline { font-size: 1.15rem; color: #444; margin-top: 0; }
+  h2 { font-size: 1.35rem; margin-top: 2.5rem; padding-bottom: 0.25rem; border-bottom: 1px solid #ddd; }
+  h3 { font-size: 1.05rem; margin-top: 1.5rem; }
+  a { color: #0b5cad; }
+  code { font-family: Menlo, Consolas, monospace; font-size: 0.92em; background: #f3f3f3; padding: 0.1em 0.3em; border-radius: 3px; overflow-wrap: anywhere; }
+  pre { background: #f3f3f3; padding: 0.9rem 1rem; border-radius: 6px; overflow-x: auto; line-height: 1.45; }
+  pre code { background: none; padding: 0; }
+  ol li, ul li { margin-bottom: 0.4rem; }
+  nav { margin: 1.25rem 0; font-size: 0.95rem; }
+  nav a { margin-right: 0.9rem; white-space: nowrap; }
+  .note { background: #fff8e1; border-left: 4px solid #f0b400; padding: 0.75rem 1rem; border-radius: 4px; }
+  .button { display: inline-block; background: #0b5cad; color: #fff; padding: 0.55rem 1.1rem; border-radius: 6px;
+            text-decoration: none; font-weight: 600; margin: 0.25rem 0.5rem 0.25rem 0; }
+  .button.secondary { background: #fff; color: #0b5cad; border: 1px solid #0b5cad; }
+  table { border-collapse: collapse; margin: 0.75rem 0; }
+  td, th { border: 1px solid #ddd; padding: 0.4rem 0.7rem; text-align: left; vertical-align: top; }
+  th { background: #f7f7f7; }
+  footer { margin-top: 3rem; font-size: 0.9rem; color: #555; border-top: 1px solid #ddd; padding-top: 1rem; }
+</style>
+</head>
+<body>
+
+<h1>DNAMIXTURE</h1>
+<p class="tagline">Did a particular person contribute DNA to a mixture? DNAMIXTURE weighs the evidence from shotgun sequencing data.</p>
+
+<p>
+  <a class="button" href="https://github.com/ras-nielsen/DNAMIXTURE/archive/refs/heads/main.zip">Download (ZIP)</a>
+  <a class="button secondary" href="https://github.com/ras-nielsen/DNAMIXTURE">View on GitHub</a>
+</p>
+
+<nav>
+  <a href="#what">What it does</a>
+  <a href="#install">Install</a>
+  <a href="#example">Try the example</a>
+  <a href="#own-data">Your own data</a>
+  <a href="#results">Reading the results</a>
+  <a href="#cautions">Cautions</a>
+  <a href="#paper">Paper</a>
+</nav>
+
+<h2 id="what">What it does</h2>
+<p>A DNA sample, for example from a crime scene, often contains DNA from more than one person. DNAMIXTURE takes sequencing reads from such a mixture and asks whether a particular person, called <strong>Q</strong>, contributed DNA to it. The mixture may also contain DNA from a known person, <strong>K</strong> (for example a victim), and DNA from unknown people.</p>
+<p>The answer is given as <strong>likelihood ratios</strong>: how much more probable the data are if Q contributed than if someone else did. By default the program compares Q with</p>
+<ul>
+  <li>an <strong>unrelated</strong> person, the usual forensic comparison, and</li>
+  <li>a <strong>sibling</strong> of Q, which checks that the evidence points to Q and not to a close relative.</li>
+</ul>
+<p>It can also compare Q with a parent or child, a cousin, or no other contributor.</p>
+
+<h2 id="install">Install</h2>
+<p>DNAMIXTURE runs on <strong>Mac</strong> and <strong>Linux</strong>. You type a few commands in the Terminal app.</p>
+<ol>
+  <li><strong>Install a C compiler</strong> (once).
+    <ul>
+      <li>Mac: open Terminal and type <code>xcode-select --install</code>, then follow the instructions on screen.</li>
+      <li>Linux (Ubuntu/Debian): <code>sudo apt install build-essential</code></li>
+    </ul>
+  </li>
+  <li><strong>Download</strong> the program with the <a href="https://github.com/ras-nielsen/DNAMIXTURE/archive/refs/heads/main.zip">Download (ZIP)</a> button above and unzip it. This gives a folder called <code>DNAMIXTURE-main</code>.</li>
+  <li><strong>Go to that folder</strong> in Terminal. For example, if it is in Downloads:
+<pre><code>cd ~/Downloads/DNAMIXTURE-main</code></pre></li>
+  <li><strong>Build the program:</strong>
+<pre><code>make</code></pre></li>
+  <li><strong>Check that it works:</strong>
+<pre><code>make test</code></pre>
+  It should print <code>ok</code> twice.</li>
+</ol>
+<p><em>Optional:</em> to read BAM files directly, install the htslib library before running <code>make</code> (Mac with <a href="https://brew.sh">Homebrew</a>: <code>brew install htslib pkg-config</code>; Ubuntu/Debian: <code>sudo apt install libhts-dev pkg-config</code>). Without it, the program reads the text output of <code>samtools mpileup</code> instead.</p>
+
+<h2 id="example">Try the example</h2>
+<p>The download includes a simulated mixture with 25% DNA from Q, 50% from K and 25% from unknown people. Run:</p>
+<pre><code>./DNAMIXTURE -i example/contributor.json</code></pre>
+<p>The first lines of the result are:</p>
+<pre><code>Natural-log likelihood ratios, each profiled over the model for U:
+  log L_U  (Q vs. an individual unrelated to Q)           106.9677
+  log L_S  (Q vs. a sibling of Q)                          29.5210
+Positive values favor a contribution from Q.</code></pre>
+<p>Both numbers are large and positive: the data strongly favor Q over an unrelated person and over a sibling of Q. In the second example, <code>example/noncontributor.json</code>, Q did not contribute and both numbers are negative.</p>
+
+<h2 id="own-data">Run it on your own data</h2>
+<p>You need four files:</p>
+<table>
+  <tr><th>File</th><th>What it is</th></tr>
+  <tr><td>Mixture reads</td><td>The sequencing reads of the mixture: a BAM file, or the output of <code>samtools mpileup</code>.</td></tr>
+  <tr><td>Reference panel</td><td>A VCF file with allele frequencies of a population matching the ancestry of Q, for example from the 1000 Genomes Project.</td></tr>
+  <tr><td>Genotypes of Q</td><td>A VCF file with the genotypes of Q.</td></tr>
+  <tr><td>Genotypes of K</td><td>A VCF file with the genotypes of K. Leave it out and add <code>--no-k</code> if there is no known contributor.</td></tr>
+</table>
+<p>Then run, replacing the file names with your own:</p>
+<pre><code>./DNAMIXTURE --mpileup mixture.pileup --panel panel.vcf --af-field EUR_AF \
+    --q-vcf Q.vcf --k-vcf K.vcf</code></pre>
+<p>With htslib installed, use <code>--bam mixture.bam</code> instead of <code>--mpileup</code>. <code>--af-field</code> names the allele frequency in the panel to use (here the European frequency in the 1000 Genomes files). The program picks the SNPs to use itself.</p>
+<p>If the genotypes of Q or K come from low-coverage sequencing and are uncertain, the program can use their sequencing reads or genotype likelihoods instead of called genotypes. See <a href="https://github.com/ras-nielsen/DNAMIXTURE#genotype-likelihoods-for-q-and-k">genotype likelihoods</a> in the full documentation.</p>
+
+<h2 id="results">Reading the results</h2>
+<ul>
+  <li>The numbers are <strong>natural logarithms</strong> of likelihood ratios. <strong>Positive</strong> values favor a contribution from Q; <strong>negative</strong> values favor the alternative.</li>
+  <li>To get the likelihood ratio itself, take e to the power of the number. For example, 2.3 means about 10 times more probable, 4.6 about 100 times, and 6.9 about 1,000 times.</li>
+  <li><strong>L_U</strong> compares Q with an unrelated person. <strong>L_S</strong> compares Q with a sibling of Q. Look at both: if L_U is large but L_S is not, the DNA may come from a relative of Q.</li>
+</ul>
+
+<h2 id="cautions">Cautions</h2>
+<ul>
+  <li><strong>Reference panel:</strong> the allele frequencies should represent the ancestry of Q.</li>
+  <li><strong>Genotypes of Q and K</strong> are taken as correct. Use genotypes from reliable, high-coverage data, or genotype likelihoods when they are uncertain.</li>
+  <li><strong>Base qualities</strong> should be accurate, and PCR duplicates should be removed before the analysis.</li>
+  <li><strong>Reference genome:</strong> all files must use the same reference genome build and the same chromosome names.</li>
+</ul>
+<p class="note">DNAMIXTURE is research software. It is not certified for forensic casework, and its output should not be the sole basis for any legal or investigative decision.</p>
+
+<h2 id="paper">Paper</h2>
+<p>Nielsen, R., Ramsøe, A. D., Sikora, M., Willerslev, E. and Korneliussen, T. S. (2026). <em>Forensic likelihood ratios for shotgun sequencing data from DNA mixtures.</em> bioRxiv. doi:10.64898/2026.09.28.755155
+<a href="https://www.biorxiv.org/content/10.64898/2026.09.28.755155v1">https://www.biorxiv.org/content/10.64898/2026.09.28.755155v1</a></p>
+
+<h2>More information</h2>
+<p>All options, input formats and details are in the <a href="https://github.com/ras-nielsen/DNAMIXTURE#readme">full documentation</a> on GitHub.</p>
+
+<footer>
+  Version 1.1 · Copyright © 2026 Rasmus Nielsen, Abigail Daisy Ramsøe and Thorfinn Korneliussen ·
+  <a href="https://github.com/ras-nielsen/DNAMIXTURE/blob/main/LICENSE">CC BY-NC-SA 4.0</a> ·
+  Contact: Rasmus Nielsen, <a href="mailto:rasmus_nielsen@berkeley.edu">rasmus_nielsen@berkeley.edu</a>
+</footer>
+
+</body>
+</html>

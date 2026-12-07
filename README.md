@@ -2,6 +2,8 @@
 
 Likelihood ratios for whether a queried individual, Q, contributed DNA to a mixture, from shotgun sequencing reads at SNPs. The mixture may also contain DNA from a known contributor, K, whose genotype is available, and DNA from unknown contributors, U. The methods are described in Nielsen et al., *Forensic likelihood ratios for shotgun sequencing data from DNA mixtures* (see Citation).
 
+Website with a short guide: https://ras-nielsen.github.io/DNAMIXTURE/
+
 ## Quick start
 
 ```bash
