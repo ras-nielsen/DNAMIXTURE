@@ -54,7 +54,7 @@
 <p>DNAMIXTURE computes likelihood ratios for whether a reference individual, Q, contributed DNA to a sample, using shotgun sequencing reads at single-nucleotide polymorphisms (SNPs). The reads of the sample are used directly, with their base qualities, so the method applies to low-coverage and degraded samples where genotypes cannot be called.</p>
 <ul>
   <li><strong>Mixtures and single-source samples.</strong> The sample may contain DNA from Q, from a known contributor K (for example a victim), and from unknown contributors. Either K or the unknown DNA can be left out; with both left out, the sample is treated as coming from a single individual.</li>
-  <li><strong>Alternative hypotheses, including relatives.</strong> A contribution from Q is compared with a contribution from an unrelated individual, a sibling, a parent or child, or a k-th cousin of Q, or with no other contributor. The program can therefore distinguish DNA from Q from DNA from a relative of Q.</li>
+  <li><strong>Alternative hypotheses, including relatives.</strong> A contribution from Q is compared with a contribution from an unrelated individual, a sibling, a parent or child, or a k-th cousin of Q, or with no other contributor. The program can therefore distinguish DNA from Q from DNA from a relative of Q, and the same likelihood ratios can be used to test whether a relative of Q contributed to the sample (see <a href="#output">Output</a>).</li>
   <li><strong>Unknown contributors</strong> are modeled either as DNA from many individuals drawn from the population or as DNA from a single unknown individual; by default each likelihood ratio uses the better-fitting model under each hypothesis.</li>
   <li><strong>Mixture proportions</strong> are estimated by maximum likelihood under each hypothesis.</li>
   <li><strong>Genotype uncertainty.</strong> Uncertainty in the sample is accounted for through the base qualities of the reads. Uncertainty in the genotypes of the reference individuals Q and K is accounted for through genotype likelihoods, read from a VCF file or computed from their own sequencing reads.</li>
@@ -129,6 +129,7 @@ Positive values favor a contribution from Q.</code></pre>
 <ul>
   <li>Values are natural logarithms of likelihood ratios. Positive values favor a contribution from Q, negative values the alternative. A value of 2.3 corresponds to a likelihood ratio of 10, 4.6 to 100 and 6.9 to 1,000.</li>
   <li>L_U compares Q with an unrelated individual and L_S with a sibling of Q; these two are reported by default. A large L_U together with a small or negative L_S indicates that the DNA may come from a relative of Q rather than from Q.</li>
+  <li>To test for the presence of a relative of Q in the sample, subtract: log L_U − log L_S is the natural-log likelihood ratio for a sibling of Q versus an unrelated individual. A positive value is evidence that a sibling of Q contributed DNA. The same applies to the other relatives (for example log L_U − log L_P for a parent or child, with <code>-l LU,LP</code>).</li>
   <li>The full output also gives the maximized log likelihood and the estimated mixture proportions under each hypothesis.</li>
 </ul>
 
